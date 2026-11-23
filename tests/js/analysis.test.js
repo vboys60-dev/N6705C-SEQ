@@ -754,6 +754,29 @@ test('viewer: a failing /stats request makes export retry and then abort (real r
   assert.deepEqual(flashes, ['msgExportDataChanged']);
 });
 
+test('viewer: a failed /stats request blanks the stale cached values (real refreshStats)', async () => {
+  const state = { loaded: true, offsetMode: false, offsetMaxLimit: 0, markers: [], handle: 'h', nRecords: 10, tint: 1,
+    marker1: 2, marker2: 4, view: { t0: 0, t1: 9 }, traces: [{ key: 'p:V1', visible: true, kind: 'V', ch: 1 }] };
+  const ctx = {
+    state, console: { ...console, error: () => {} },
+    apiFetch: async path => {
+      if (!path.startsWith('/stats')) return { meta: { lo: 2, hi: 2, layout: [] } };
+      throw Object.assign(new Error('HTTP 503'), { status: 503 });
+    },
+    splitBinary: x => x, f32View: () => new Float32Array(1),
+    useBuckets: () => false, nKeysOfHandle: () => 2, handleOf: () => 'h',
+    scheduleRedraw: () => {}, lastStatsSig: null, computeViewBuckets: () => {}, N_BUCKETS: 1,
+    tintOf: () => 1, nRecOfTrace: () => 10, clampIdxTrace: (t, i) => i,
+    flashMessage: () => {}, T: key => key,
+  };
+  viewerSlice('function qs(params){', 'function showParseProgress(', ctx, 'ensureExportData');
+  const s = vm.runInContext(VIEWER_HTML.slice(VIEWER_HTML.indexOf('const statsCache = new Map();'),
+    VIEWER_HTML.indexOf('function currentViewIdxRange(){')) + '\n;({ refreshStats, statsCache })', ctx);
+  s.statsCache.set('p:V1', { min: 1, max: 9, avg: 5 });   // value from the previous interval
+  assert.equal(await s.refreshStats(), false);
+  assert.ok(Number.isNaN(s.statsCache.get('p:V1').avg));
+});
+
 test('record mode drain timeout warns, returns to view and restores controls', async () => {
   const t = setup({recordEnabled: true});
   await t.start();

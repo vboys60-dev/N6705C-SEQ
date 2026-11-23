@@ -1740,12 +1740,16 @@
         if(res && g.traces.every(t=>res[t.kind+t.ch])) filled++;
         g.traces.forEach(t=>{
           const r = res && res[t.kind+t.ch];
-          if(r) statsCache.set(t.key, {
+          // 沒有結果就設成 NaN（顯示 —），不可留著上一個區間的舊值冒充這一輪
+          statsCache.set(t.key, r ? {
             min: r.min==null ? NaN : r.min,
             max: r.max==null ? NaN : r.max,
             avg: r.avg==null ? NaN : r.avg,
-          });
+          } : { min:NaN, max:NaN, avg:NaN });
         });
+      }, err=>{
+        if(statsInFlight === token) g.traces.forEach(t=>statsCache.set(t.key, { min:NaN, max:NaN, avg:NaN }));
+        throw err;
       }));
     });
     // allSettled：一個來源失敗時仍要等同輪其他請求寫完才清 token，否則它們的成功結果會被當成舊回應丟掉
@@ -2612,9 +2616,10 @@
     // 取數回來後再重繪一次填入正確值。M1/M2 兩欄與時間欄是本地資料，會立即正確。
     lastStatsHtml = computeStatsHtml();
     el.innerHTML = lastStatsHtml;
-    refreshStats().then(()=>{
+    refreshStats().then(ok=>{
       // 取數期間若簽章又變了（使用者繼續操作），交給後續那一輪處理，避免蓋掉新結果
       if(lastStatsSig !== sig) return;
+      if(!ok) lastStatsSig = null; // 取數失敗：不留下「已算過」的簽章，下次操作會重試
       const html = computeStatsHtml();
       if(html !== lastStatsHtml){
         lastStatsHtml = html;

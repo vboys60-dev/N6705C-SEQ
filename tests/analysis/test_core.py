@@ -189,6 +189,15 @@ def test_failed_publish_closes_maps_and_removes_tmp(tmp_path, cache_root, monkey
     assert list(cache_root.iterdir()) == []
 
 
+def test_open_refuses_lod_over_response_limit_without_leaking_pin(tmp_path, cache_root, monkeypatch):
+    path = make_big(tmp_path / 'big.dlog', 100)
+    monkeypatch.setattr(core, "MAX_RESPONSE_BYTES", core.META_RESERVE_BYTES + 16)
+    with pytest.raises(LimitExceeded):
+        core.open_handle(path, cache_root)
+    assert all(e['_refs'] == 0 for e in core._open_cache.values())
+    assert core.close_all()
+
+
 def test_h1_open_handle_transfers_one_reference(tmp_path, cache_root):
     path = make_big(tmp_path / 'owned.dlog', 100)
     meta, blob, entry = core.open_handle(path, cache_root)
@@ -218,6 +227,7 @@ def test_h2_failure_after_pin_releases(tmp_path, cache_root, monkeypatch, warm, 
 
     class BrokenBlob:
         size = 1
+        nbytes = 4
         def tobytes(self):
             raise RuntimeError('blob failed')
 
