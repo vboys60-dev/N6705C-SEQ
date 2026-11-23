@@ -251,6 +251,29 @@ def _check_idle(group: InstrumentGroup, functions) -> None:
                 )
 
 
+def _check_rise_delay(group: InstrumentGroup, functions) -> None:
+    """Refuse a leftover OUTP:DEL:RISE: the ARB would run while the output is still off.
+
+    Not auto-cleared (same policy as not auto-aborting); fall delay is left alone.
+    """
+    for instrument, channels in _frames(group, functions):
+        frame = group.instruments.index(instrument) + 1
+        command = f"OUTP:DEL:RISE? {format_channel_list(channels)}"
+        try:
+            delays = instrument.session.query_floats(command)
+            instrument.session.check_errors(command)
+            if len(delays) != len(channels):
+                raise ValueError(f"unexpected reply {delays!r}")
+        except Exception as exc:  # noqa: BLE001 - unreadable state is unsafe
+            raise PlanRejected(f"frame {frame}: cannot check rise delay ({exc})") from exc
+        for ch, delay in zip(channels, delays):
+            if delay != 0:  # also rejects nan and negative readbacks
+                raise PlanRejected(
+                    f"frame {frame} CH{ch}: output rise delay is {delay:g} s; "
+                    "set OUTP:DEL:RISE to 0 before running"
+                )
+
+
 def _check_sense_bandwidth(group: InstrumentGroup, functions) -> None:
     """HIGH voltage bandwidth needs 4-wire sense: refuse 2-wire on such a channel.
 
@@ -405,9 +428,9 @@ def _running(runner: GroupArbRunner) -> list[int]:
     """Channels still running.  Unlike ``running_channels`` a failed query raises,
     so a dead link is never mistaken for a finished sequence."""
     return [
-        GlobalChannel(runner.group.instruments.index(frame.instrument) + 1, arb.spec.channel).index
+        GlobalChannel(runner.group.instruments.index(frame.instrument) + 1, ch).index
         for frame in runner.runners
-        for arb in frame.runners
+        for arb, ch in zip(frame.runners, frame.channels)
         if arb.is_running
     ]
 
@@ -538,6 +561,7 @@ def run_functions(
             )
     _check_coupling(group, functions)
     _check_idle(group, functions)
+    _check_rise_delay(group, functions)
     _check_sense_bandwidth(group, functions)
     try:
         for warning in slew_warnings(group, functions):
