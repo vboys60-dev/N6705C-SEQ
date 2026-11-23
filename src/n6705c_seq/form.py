@@ -158,8 +158,11 @@ def seq_view(rows: list[SeqRow], hold_dc: bool, measured: dict) -> dict:
             dt, volts = measured[r.channel]
             stride = max(1, math.ceil(len(volts) / 2000))
             got = [[i * dt * 1000, volts[i]] for i in range(0, len(volts), stride) if i * dt * 1000 <= t_end]
+        # SEQ allows high < low (falling ramp); bounds must enclose both ends and the measured trace
+        vals = [r.low_v, r.high_v] + [v for _, v in got or []]
+        lo, hi = min(vals), max(vals)
         view["lanes"].append({
-            "channel": r.channel, "name": r.name, "low": r.low_v, "high": max(r.high_v, r.low_v + 1e-9),
+            "channel": r.channel, "name": r.name, "low": lo, "high": max(hi, lo + 1e-9),
             "points": [[t * 1000, v] for t, v in waveform(r, t_end / 1000, hold_dc)],
             "delay": r.delay * 1000, "top0": (r.delay + r.rise) * 1000,
             "top1": (r.delay + r.rise + (0 if hold_dc else r.hold)) * 1000,

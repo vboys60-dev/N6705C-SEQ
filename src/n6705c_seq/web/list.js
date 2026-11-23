@@ -131,8 +131,12 @@
   async function selectChannel(number) {
     choice.value = String(channel);
     const rev = ++switchRev;
+    const snap = JSON.stringify([plan, settings(), selected]);
     const view = await App.api.list_compile(rev, plan, settings(), selected);
-    if (rev !== switchRev || !result(view)) return;
+    if (rev !== switchRev) return;
+    // edits made while compiling would be overwritten (or flagged by a stale error): redo from the latest state
+    if (JSON.stringify([plan, settings(), selected]) !== snap) return selectChannel(number);
+    if (!result(view)) return;
     if (!view.plan) return;
     plan = view.plan;
     channel = number;
