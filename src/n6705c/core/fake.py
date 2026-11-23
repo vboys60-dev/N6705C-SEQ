@@ -49,6 +49,10 @@ __all__ = ["FakeN6705C", "FakeChannel", "DEFAULT_SLOTS"]
 DEFAULT_SLOTS: tuple[str, ...] = ("N6781A", "N6785A", "N6743B", "")
 
 
+# ";" separates units only outside double-quoted strings ("" is an escaped quote)
+_UNIT_SPLIT = re.compile(r';(?=(?:[^"]*"[^"]*")*[^"]*$)')
+
+
 @dataclass
 class FakeChannel:
     """Simulated state of one mainframe slot."""
@@ -221,7 +225,7 @@ class FakeN6705C:
         # A message may carry several units separated by ';'. Only the last
         # response is returned, which is enough for how this app talks.
         result: str | bytes | None = None
-        for unit in command.split(";"):
+        for unit in _UNIT_SPLIT.split(command):
             unit = unit.strip()
             if unit:
                 result = self._dispatch_one(unit)

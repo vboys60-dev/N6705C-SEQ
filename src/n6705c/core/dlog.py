@@ -40,7 +40,7 @@ from .capability import (
 )
 from .instrument import N6705C
 from .parsing import parse_definite_block
-from .scpi import format_channel_list
+from .scpi import format_channel_list, quote_string
 
 __all__ = [
     "DlogConfig",
@@ -320,7 +320,7 @@ class DlogSession:
         if self.state is DlogState.IDLE:
             self.configure()
         session = self.instrument.session
-        session.write(f'INIT:DLOG "{self.config.filename}"')
+        session.write(f"INIT:DLOG {quote_string(self.config.filename)}")
         session.check_errors("INIT:DLOG")
         self.state = DlogState.ARMED
         self._t0 = 0.0
@@ -399,7 +399,7 @@ class DlogSession:
         """
         target = remote_csv or self.config.filename[: -len(".dlog")] + ".csv"
         session = self.instrument.session
-        session.write(f'MMEM:EXP:DLOG "{target}"')
+        session.write(f"MMEM:EXP:DLOG {quote_string(target)}")
         session.check_errors("MMEM:EXP:DLOG")
         return target
 
@@ -409,7 +409,7 @@ class DlogSession:
         The response is one definite-length block; a multi-hour log can be
         large, so the caller decides where it lands.
         """
-        raw = self.instrument.session.query_binary(f'MMEM:DATA? "{remote_path}"')
+        raw = self.instrument.session.query_binary(f"MMEM:DATA? {quote_string(remote_path)}")
         payload, _ = parse_definite_block(raw)
         destination = Path(local_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -420,7 +420,7 @@ class DlogSession:
         """Remove files from the instrument, ignoring ones already gone."""
         session = self.instrument.session
         for path in remote_paths:
-            session.write(f'MMEM:DEL "{path}"')
+            session.write(f"MMEM:DEL {quote_string(path)}")
             try:
                 for error in session.read_errors():
                     log.debug("deleting %s: %s", path, error)

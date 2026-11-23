@@ -20,9 +20,19 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-__all__ = ["scpi_regex", "parse_channel_list", "format_channel_list"]
+__all__ = ["scpi_regex", "parse_channel_list", "format_channel_list", "quote_string"]
 
 _MNEMONIC = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+
+
+def quote_string(text: str) -> str:
+    """SCPI string parameter: double any quote, refuse control characters.
+
+    A newline or ';' inside an unescaped string would start another command.
+    """
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError(f"control character in SCPI string {text!r}")
+    return '"' + text.replace('"', '""') + '"'
 
 
 def _mnemonic_regex(word: str) -> str:

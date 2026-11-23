@@ -92,6 +92,8 @@ class CouplingConfig:
                 raise ValueError(f"channel {channel} is outside 1..4")
             if populated is not None and channel not in populated:
                 raise ValueError(f"channel {channel} is an empty slot")
+        if self.mode not in (CouplingMode.AUTO, CouplingMode.MANUAL):
+            raise ValueError(f"unknown coupling mode {self.mode!r}")
         if self.mode == CouplingMode.MANUAL and not 0 <= self.doffset <= DOFFSET_MAX:
             raise ValueError(
                 f"delay offset {self.doffset:g} s is outside 0..{DOFFSET_MAX:g} s"
