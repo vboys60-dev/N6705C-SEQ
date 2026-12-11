@@ -153,11 +153,13 @@ class FakeN6705C:
     def __init__(self, slots: tuple[str, ...] | list[str] = DEFAULT_SLOTS) -> None:
         self.channels: dict[int, FakeChannel] = {}
         for i, model in enumerate(slots, start=1):
+            if not model:
+                continue  # no module, no channel: queries for it get -222
             volt_max, curr_max = _module_ratings(model)
             self.channels[i] = FakeChannel(
                 number=i,
                 model=model,
-                serial=f"MY5000{i:04d}" if model else "",
+                serial=f"MY5000{i:04d}",
                 voltage_max=volt_max,
                 current_max=curr_max,
             )

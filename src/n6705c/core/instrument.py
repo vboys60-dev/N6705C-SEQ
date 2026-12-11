@@ -105,9 +105,18 @@ class N6705C:
             )
         count = self.session.query_int("SYST:CHAN:COUN?")
         self.capabilities = {}
-        for channel in range(1, count + 1):
-            self.capabilities[channel] = self._probe_channel(channel)
+        # COUN? counts modules, not slots: a double-width N6785A in slot 1 and
+        # another in slot 3 answer 2 and are channels 1 and 3.
+        # ponytail: each skipped slot costs one query timeout per connect.
+        for channel in range(1, 5):
+            if len(self.capabilities) == count:
+                break
+            capability = self._probe_channel(channel)
+            if capability.present:
+                self.capabilities[channel] = capability
         self.session.check_errors("probe")
+        if len(self.capabilities) != count:  # a missed channel would escape all-off
+            raise RuntimeError(f"found {len(self.capabilities)} of {count} output channels")
 
     def _probe_channel(self, channel: int) -> ChannelCapability:
         chan = format_channel_list(channel)
@@ -131,6 +140,7 @@ class N6705C:
             value = self.session.query(command).strip().strip('"')
         except Exception as exc:
             log.debug("query %r failed: %s", command, exc)
+            self.session.read_errors()  # a missing channel times out AND queues errors
             return ""
         self.session.read_errors()
         return value

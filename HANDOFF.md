@@ -7,7 +7,7 @@
 | 區塊 | 狀態 |
 |---|---|
 | CSV 上電時序 | 單台（4× N6752A）單通道實機跑通；N6781A（CH2）實機驗證通過；多通道、帶載、跨台同步未量（§4、§14） |
-| ARB List 模式 | 分頁已解鎖（`LIST_VERIFIED=true`）；N6781A 實機驗證 7 種波形、多段、重複、hold_last、感測線；E36441A 仍反灰；H（實機量測）／I 後半等設備（§9） |
+| ARB List 模式 | 分頁已解鎖（`LIST_VERIFIED=true`）；N6781A 實機驗證 7 種波形、多段、重複、hold_last、感測線；E36441A 仍反灰；H 部分完成（`align` 待四通道）、I 後半未開工（§9） |
 | E36441A | 指令產生＋驗證＋實機驗證腳本已完成，核心假設未實機驗證（§10） |
 | 報告分析（Viewer 第三分頁） | 已合併並啟用；Windows 11 實機未驗（§11） |
 | 搜尋儀器下拉選單 | 已合併；未接實機、未在 Windows 操作（§12） |
@@ -119,6 +119,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - 分頁鎖：`web/app.js` 的 `LIST_VERIFIED`（改 `false` 重新鎖，並把 `tests/test_web_seq.py` 末段對 `tab-list` 的斷言改回 `.disabled`）。
 - 第一版不做頻寬警告（Triangle 沿用 Sine 門檻）。`DEMO_SLOTS` 為 N6752A。
 - **H（實機量測，等設備）**：`python scripts/hw_list_check.py all --resource <VISA位址>`（開輸出前輸入 y；存 CSV 到 `hw_list_results/`；可單跑 `transfer`／`seam`／`align`／`sinebw`）。門檻：transfer ≤ 10 s（否則 dwell 規則改「符合 N 取最大 dwell」並考慮二進位傳輸）；align 的 spread 與 d_k − d_CH1 ≤ 1 dwell；seam 無空隙／突波；sinebw 求 −3 dB。
+  - 2026-12-11 部分結果（`MY65000381`，CH1=N6785A，**空接**；原始資料在未追蹤的 `hw_list_results/`）：`transfer` 1.57 s 通過；`seam` 腳本印約 1 V，判讀為鋸齒回零的實際下降時間（約 100 µs）被拿理想跳階相減，原始資料未見空隙／突波；`sinebw` −3 dB ≈ 1.5 kHz（1k–3k 線性內插），腳本要求接負載，**不可回填** `SINE_BW_HZ`；`align` 需 CH1–4，未做。
 - **I 後半**（使用者另說開工才做）：回填 `SINE_BW_HZ`、`compile_plan(plan, model=None)`、Sine／Triangle 門檻、dwell 規則定案、版本 0.2.0 後續、README、Windows 打包。
 - List 編譯輸出為 `ConstantDwellArb`，電壓跳變皆 Δt=0，slew 前檢視為 required=0、不警告。
 
@@ -207,6 +208,9 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 - 本機若有 `test/record-enabled`（`RECORD_ENABLED=True`）分支不得合併；新工作一律從 `main` 開。
 
 **實機確認（2026-11-19，N6705C E.02.09.3271）**：耦合拒絕、`INIT:CONT:TRAN` 閒置拒絕、CH2 正常執行＋擷取、電子負載被擋、停止鈕後端（1.5 s、`OUTP OFF`、錯誤佇列乾淨）、List 與 SEQ 感測線（INT／EXT 切換生效；HIGH1＋2wire 被拒、4wire 正常）。
+
+**通道號不連續（2026-12-11 修，N6705C `MY65000381`，E.02.09.3271）**：雙寬 N6785A 佔兩個插槽，兩個模組是 CH1、CH3，`SYST:CHAN:COUN?`＝2 是**模組數**不是最大通道號。舊 `probe()` 掃 `1..count`，查不存在的 CH2 逾時後錯誤留在佇列，整台連不上（「全部關閉」靠逐通道盲關退路）。現在掃 CH1–4、找滿 `count` 個模組即停，只記錄存在的通道，找不齊就拒絕連線；`FakeN6705C` 空槽不再算通道；回歸測試 `tests/test_probe_slots.py`。實機通過：連線、SEQ CH1（1.8 V）＋CH3（3.3 V）擷取時序誤差 ≤ 0.2 ms、結束後兩路關閉、錯誤佇列乾淨。
+- 已知代價：這個配置連線約 **18 s**（缺號通道查詢逾時）。未試的想法：查詢與 `SYST:ERR?` 併成一道指令避開逾時。
 
 ## 15. UI 主題與版面改版（PR #44–#52，已完成，使用者已驗證 GUI）
 
