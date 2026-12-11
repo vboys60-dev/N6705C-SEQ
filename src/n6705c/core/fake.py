@@ -224,13 +224,22 @@ class FakeN6705C:
         # the next exchange. No timer or second transport thread is needed.
         if self.dlog_running and time.monotonic() - self.dlog_t0 >= self.dlog_duration:
             self._write_dlog_file()
-        # A message may carry several units separated by ';'. Only the last
-        # response is returned, which is enough for how this app talks.
+        # Compound messages join text responses; binary messages retain the
+        # last result as before.
         result: str | bytes | None = None
-        for unit in _UNIT_SPLIT.split(command):
+        units = _UNIT_SPLIT.split(command)
+        responses = []
+        has_binary = False
+        for unit in units:
             unit = unit.strip()
             if unit:
                 result = self._dispatch_one(unit)
+                if isinstance(result, bytes):
+                    has_binary = True
+                elif result:
+                    responses.append(result)
+        if len(units) > 1 and not has_binary:
+            return ";".join(responses)
         return result
 
     def _dispatch_one(self, unit: str) -> str | bytes | None:

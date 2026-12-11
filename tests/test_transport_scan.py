@@ -11,6 +11,40 @@ import pytest
 from n6705c.core import transport
 
 
+def test_usb_key_normalizes_backend_spellings():
+    hex_resource = "USB0::0x0957::0x8C18::MY51141600::INSTR"
+    decimal_resource = "usb1::2391::35864::my51141600::0::INSTR"
+    assert transport._usb_key(hex_resource) == (2391, 35864, "MY51141600")
+    assert transport._usb_key(hex_resource) == transport._usb_key(decimal_resource)
+    assert transport._usb_key(hex_resource) != transport._usb_key(
+        hex_resource.replace("MY51141600", "MY51141601")
+    )
+
+
+@pytest.mark.parametrize("resource", [
+    "TCPIP0::2391::35864::MY51141600::INSTR",
+    "ASRL1::INSTR", "", "USB0::2391", "USB0::bad::35864::serial",
+    "USB0::2391::bad::serial",
+])
+def test_usb_key_ignores_non_usb_and_malformed_resources(resource):
+    assert transport._usb_key(resource) is None
+
+
+def test_list_on_merges_usb_backend_spellings(monkeypatch):
+    hex_resource = "USB0::0x0957::0x8C18::MY51141600::INSTR"
+    decimal_resource = "USB0::2391::35864::MY51141600::0::INSTR"
+    second = "USB0::2391::35864::MY51141601::0::INSTR"
+
+    def manager(candidate):
+        return SimpleNamespace(list_resources=lambda: {
+            "": [hex_resource], "@py": [decimal_resource, second],
+        }[candidate])
+
+    monkeypatch.setitem(sys.modules, "pyvisa", SimpleNamespace(ResourceManager=manager))
+    monkeypatch.setattr(transport, "_register_libusb", lambda: None)
+    assert transport._list_on(["", "@py"]) == [hex_resource, second]
+
+
 @pytest.mark.parametrize("close_fails", [False, True])
 def test_visa_open_failure_falls_back_without_closing_shared_manager(monkeypatch, close_fails):
     events = []

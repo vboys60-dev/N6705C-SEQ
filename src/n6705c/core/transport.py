@@ -290,10 +290,23 @@ def list_resources(backend: str = "auto") -> list[str]:
     return _list_on(_candidates(backend))
 
 
+def _usb_key(resource: str) -> tuple[int, int, str] | None:
+    parts = resource.split("::")
+    if len(parts) < 4 or not parts[0].upper().startswith("USB"):
+        return None
+    try:
+        vid, pid = (int(value, 16 if value.lower().startswith("0x") else 10)
+                    for value in parts[1:3])
+    except ValueError:
+        return None
+    return vid, pid, parts[3].upper()
+
+
 def _list_on(candidates: list[str]) -> list[str]:
     import pyvisa
 
     found = []
+    usb_keys = set()
     for candidate in candidates:
         try:
             if candidate == "@py":
@@ -305,8 +318,12 @@ def _list_on(candidates: list[str]) -> list[str]:
         # doing so would close other instrument sessions using the VISA library.
         try:
             for resource in rm.list_resources():
-                if resource not in found:
-                    found.append(resource)
+                key = _usb_key(resource)
+                if resource in found or (key is not None and key in usb_keys):
+                    continue
+                found.append(resource)
+                if key is not None:
+                    usb_keys.add(key)
         except Exception:  # pragma: no cover
             continue
     return found
