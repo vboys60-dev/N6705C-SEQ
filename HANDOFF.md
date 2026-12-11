@@ -11,7 +11,7 @@
 | E36441A | 指令產生＋驗證＋實機驗證腳本已完成，核心假設未實機驗證（§10） |
 | 報告分析（Viewer 第三分頁） | 已合併並啟用；Windows 11 實機未驗（§11） |
 | 搜尋儀器下拉選單 | 已合併；未接實機、未在 Windows 操作（§12） |
-| 即時紀錄（Viewer 內錄製） | 程式完成，`RECORD_ENABLED=False`；USB 單通道實機 H1–H7 通過，LAN／≥1 h／14585A 相容性未驗（§13） |
+| 即時紀錄（Viewer 內錄製） | 程式完成，`RECORD_ENABLED=False`；USB 實機：單通道 H1–H7、雙通道（CH1＋CH3）最長約 16 分鐘通過；LAN／≥30 分未驗，14585A 相容性不再需要（§13） |
 | 審查修復與停止流程 | 全專案審查四輪＋第五輪（Astra 4 項 WARNING）全部處理完（§14） |
 | UI 主題（淺／深）與版面 | 已全部合併，使用者已驗證 GUI（§15） |
 
@@ -84,7 +84,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 1. 多通道、帶載、兩台、ms 級精度（需示波器）；**跨台同時 `INIT:TRAN` 的實際時間差**（填回 `TRIGGER_SKEW_SECONDS`，`src/n6705c/core/group.py`；差遠大於 2 ms 或需精準同步再做硬體接線）。
 2. Windows 11：打包 exe、`N6705C-SEQ.bat`、錄製與互斥驗收（清單在 `HANDOFF_WINDOWS.md` §6、§8）；`test_save_waiting_for_target_lock_is_cancellable` 修法（PR #17）需在 Windows 重複跑約 30 次零失敗。
 3. List 模式 H 實機量測（§9）、E36441A 實機（§10）、即時紀錄 H8（§13）。
-4. GUI 停止鈕在 List／E36441A／擷取等待中的實機點擊；耦合通道被一起開啟的真實行為（僅模擬器）。
+4. GUI 停止鈕在 E36441A 的實機點擊（List／SEQ／擷取等待中已於 2026-12-11 通過）；耦合通道被一起開啟的真實行為（僅模擬器）。
 
 **程式面可做但不急（有需求再做）**
 - settle 的 `time.sleep(SETTLE_SECONDS)` 不能被停止中斷（改 `stop.wait` 會讓 3 個 patch `time.sleep` 的測試失敗，須一併改）。
@@ -147,8 +147,8 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 
 - **別改壞**：候選後端要在**父行程**算好再傳進 daemon 子行程（子行程內 `VisaTransport` 要指定明確後端，不可 `auto`）；序列埠（ASRL）要在送 `*IDN?` **之前**濾掉；只送 `*IDN?`；用 `<select>` 不用 `<datalist>`；地址清單到手後逾時要回傳部分結果。
 - `list_resources` 合併所有後端（原本第一個成功就停）；新依賴 `psutil`（pyvisa-py 廣播 VXI-11 需要）；沒裝 `zeroconf`，探索不到 HiSLIP。
-- 已知限制：LAN 廣播跨不了子網路；同一台可能出現兩筆；列舉階段有後端卡住時該次其他後端結果會丟失。
-- **未驗**：實機 LAN 廣播與 USB 列舉、Windows 原生 VISA 當機路徑、打包 exe 的子行程掃描。沒搜到就對照 `HANDOFF_WINDOWS.md` §3.4。
+- 已知限制：LAN 廣播跨不了子網路；同一台網路儀器仍可能出現兩筆（USB 的兩種位址寫法已依 VID／PID／序號合併，2026-12-11 實機 4 筆→2 筆）；列舉階段有後端卡住時該次其他後端結果會丟失。
+- **未驗**：實機 LAN 廣播、Windows 原生 VISA 當機路徑、打包 exe 的子行程掃描（macOS USB 列舉已驗）。沒搜到就對照 `HANDOFF_WINDOWS.md` §3.4。
 
 ## 13. 即時資料紀錄（Viewer 分頁內錄製）與 ARB 修補
 
@@ -172,6 +172,8 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - H0 短測：1 ms、900 s，收 896,845 筆（差 7），速率 996.43–996.55 筆／s，無錯誤。**停止後尾段讀不到**（abort 後 fetch 回 `+303`）→ 停止流程為「drain 到空 → `ABOR:ELOG`」，結尾少 1–2 筆為已知限制；`fetch_tail` 在這台無用。
 - B-ELOG H1–H7 全部通過：1 ms／10 ms 各 60 s、真 `RecordApi`（開始→running 0.11 s、停止→done 0.05 s、snapshot 遞增）、`duration` 自動結束、starting 階段停止無殘留、900 s 無 gap、通電 0.5 V 錄 10 s（V 平均與 MEAS 差 ≤ 0.007 mV）。DLOG 週期量化到 10.24 µs 格（要 1 ms 得 1.00352 ms，backend 允許一格差異）。
 - **風險**：長錄時鐘漂移（實際速率比 1/period 慢約 8.6 ppm，空區塊隨時間增加），≥1 h 可能誤報 `empty_backlog`／`tail_incomplete`；INIT 傳輸逾時後儀器狀態、無 INIT 時 `ABOR:ELOG` 是否報錯、60 s 大週期格點量化未確認；`hw_elog_h0.py` 的 `elog_arb` 通電探測尚需改成 N6781A 可用（`CURR` 需 current priority）。
+- **2026-12-11 雙通道實機**（N6705C `MY65000381`，CH1＋CH3 N6785A，V＋I，1 ms→1.00352 ms，輸出不由錄製開啟）：60 s 自動結束 59795 筆、手動停止 191 s 190198 筆、手動停止 978 s 974677 筆，與 `elapsed/period` 差 ≤ 0.007%，無 gap。使用者訂的上限是 30 分鐘，實跑到約 16 分鐘即停。
+- **面板 Auto 量程（疑似，未證實）**：使用者在前面板 Meter Properties 勾電流量程 Auto 後，ELOG 一開始就回空資料（0 筆、`empty_backlog` 累積、錯誤佇列乾淨，3 秒腳本可重現），之後恢復。故障當下 `SENS:CURR:RANG:AUTO?` 回 0，所以偵測／覆蓋方式未知；要先實機重現。
 
 ### 13.4 H8（待條件具備，各自記錄）
 LAN ≥15 min、≥1 h（含 H0 ≥4 h、USB＋LAN）、14585A 開檔（HW-P2）、Windows exe 錄一輪（`HANDOFF_WINDOWS.md` §8）、macOS 旗標暫開手動點過兩種模式、`scan_resources` 找不到 TCPIP 位址需先解。已知缺口：原生 `.part` 無法被 `recover_part()` 復原；覆寫舊檔時第二次 replace 失敗，舊 `complete=True` 旁檔會被 `complete=False` 取代（比配錯安全）。
@@ -210,7 +212,9 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 **實機確認（2026-11-19，N6705C E.02.09.3271）**：耦合拒絕、`INIT:CONT:TRAN` 閒置拒絕、CH2 正常執行＋擷取、電子負載被擋、停止鈕後端（1.5 s、`OUTP OFF`、錯誤佇列乾淨）、List 與 SEQ 感測線（INT／EXT 切換生效；HIGH1＋2wire 被拒、4wire 正常）。
 
 **通道號不連續（2026-12-11 修，N6705C `MY65000381`，E.02.09.3271）**：雙寬 N6785A 佔兩個插槽，兩個模組是 CH1、CH3，`SYST:CHAN:COUN?`＝2 是**模組數**不是最大通道號。舊 `probe()` 掃 `1..count`，查不存在的 CH2 逾時後錯誤留在佇列，整台連不上（「全部關閉」靠逐通道盲關退路）。現在掃 CH1–4、找滿 `count` 個模組即停，只記錄存在的通道，找不齊就拒絕連線；`FakeN6705C` 空槽不再算通道；回歸測試 `tests/test_probe_slots.py`。實機通過：連線、SEQ CH1（1.8 V）＋CH3（3.3 V）擷取時序誤差 ≤ 0.2 ms、結束後兩路關閉、錯誤佇列乾淨。
-- 已知代價：這個配置連線約 **18 s**（缺號通道查詢逾時）。未試的想法：查詢與 `SYST:ERR?` 併成一道指令避開逾時。
+- 連線加速（2026-12-11）：缺號通道原本讓 `SYST:CHAN:MOD?` 等滿 10 s 逾時。改送 `SYST:CHAN:MOD? (@n);:SYST:ERR?`（缺號回 `-222,"Data out of range"`，有模組回 `N6785A;+0,"No error"`），`connect_group` 實測 10.09 s → 0.26 s。`FakeN6705C` 複合指令現在像實機用 `;` 串接各段回應。
+- 停止鈕實機（2026-12-11）：List、SEQ、SEQ 擷取等待中按停止皆顯示「已停止」，停止後 `OUTP?`＝0、無 WTG／TRAN 殘留。
+- **擷取後的取樣設定會留在儀器上**（`SENS:SWE:POIN 6000`、`TINT`＝擷取視窗／6000）：之後送 `MEAS:VOLT?` 會跑滿整個視窗（60 s 波形約 72 s）。本程式在 N6705C 不送 `MEAS`；寫實機腳本要避開，逾時放棄會讓 USB 卡到要重插。
 
 ## 15. UI 主題與版面改版（PR #44–#52，已完成，使用者已驗證 GUI）
 

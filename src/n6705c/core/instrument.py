@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 
 import logging
+import re
 from dataclasses import dataclass
 
 from .capability import ChannelCapability
@@ -107,7 +108,7 @@ class N6705C:
         self.capabilities = {}
         # COUN? counts modules, not slots: a double-width N6785A in slot 1 and
         # another in slot 3 answer 2 and are channels 1 and 3.
-        # ponytail: each skipped slot costs one query timeout per connect.
+        # Compound model/error queries let empty slots answer without a timeout.
         for channel in range(1, 5):
             if len(self.capabilities) == count:
                 break
@@ -121,7 +122,15 @@ class N6705C:
     def _probe_channel(self, channel: int) -> ChannelCapability:
         chan = format_channel_list(channel)
         capability = ChannelCapability(channel=channel)
-        capability.model = self._safe_query(f"SYST:CHAN:MOD? {chan}")
+        command = f"SYST:CHAN:MOD? {chan};:SYST:ERR?"
+        try:
+            text = self.session.query(command).strip()
+        except Exception as exc:
+            log.debug("query %r failed: %s", command, exc)
+            text = ""
+        self.session.read_errors()
+        if not re.fullmatch(r'[+-]?\d+,".*"', text):
+            capability.model = text.split(";", 1)[0].strip().strip('"').strip()
         if not capability.model:
             return capability  # empty slot; skip the remaining queries
         capability.serial = self._safe_query(f"SYST:CHAN:SER? {chan}")
