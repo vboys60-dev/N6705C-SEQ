@@ -826,6 +826,57 @@ def test_unreadable_transient_state_rejected(monkeypatch, reply):
         run_plan(group, [row(1)])
 
 
+def test_leftover_rise_delay_rejected_without_writes():
+    from n6705c_seq import execute
+
+    group = demo(1)
+    inst = group.instruments[0]
+    inst.session.write("OUTP:DEL:RISE 0.5,(@1)")
+    before = len(sent(inst))
+    with pytest.raises(execute.PlanRejected, match="rise delay"):
+        run_plan(group, [row(1)])
+    assert _cmds(inst, before) == []
+
+
+@pytest.mark.parametrize("reply", ["nan", "-1"])
+def test_non_positive_or_nan_rise_delay_rejected(monkeypatch, reply):
+    from n6705c_seq import execute
+
+    group = demo(1)
+    inst = group.instruments[0]
+    query = inst.session.query
+    monkeypatch.setattr(inst.session, "query",
+                        lambda c: reply if c.startswith("OUTP:DEL:RISE?") else query(c))
+    with pytest.raises(execute.PlanRejected, match="rise delay"):
+        run_plan(group, [row(1)])
+
+
+def test_unreadable_rise_delay_rejected(monkeypatch):
+    from n6705c_seq import execute
+
+    group = demo(1)
+    inst = group.instruments[0]
+    query = inst.session.query
+    def answer(command):
+        if command.startswith("OUTP:DEL:RISE?"):
+            raise TimeoutError("t")
+        return query(command)
+    monkeypatch.setattr(inst.session, "query", answer)
+    with pytest.raises(execute.PlanRejected, match="rise delay"):
+        run_plan(group, [row(1)])
+
+
+def test_running_reports_sequence_free_runner_channels():
+    from types import SimpleNamespace as NS
+    from n6705c_seq.execute import _running
+
+    inst = object()
+    arb = NS(is_running=True)  # no .spec: only channels from the frame are trusted
+    frame = NS(instrument=inst, runners=[arb, NS(is_running=False)], channels=[3, 4])
+    runner = NS(group=NS(instruments=[inst]), runners=[frame])
+    assert len(_running(runner)) == 1
+
+
 def test_stop_switches_off_even_with_hold_dc(monkeypatch):
     import threading
     from n6705c_seq import execute

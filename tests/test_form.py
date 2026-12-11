@@ -235,3 +235,10 @@ def test_config_invalid_theme_keeps_other_fields(tmp_path, theme):
     path = tmp_path / "config.json"
     path.write_text(json.dumps(dict(resources=["A"], demo=False, lang="en", theme=theme)))
     assert form.load_config(path) == dict(resources=["A"], demo=False, lang="en", theme=None)
+
+
+def test_falling_row_lane_bounds_enclose_waveform():
+    row = SeqRow(1, True, "fall", 0.0, 5, 1, 0.01, 0.01, 0.01, 0.1)
+    lane = form.seq_view([row], False, {})["lanes"][0]
+    ys = [v for _, v in lane["points"]]
+    assert lane["low"] <= min(ys) and lane["high"] >= max(ys) and lane["high"] - lane["low"] > 1

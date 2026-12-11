@@ -20,7 +20,7 @@ import numpy as np
 from . import storage
 from .contracts import (CACHE_VERSION, CACHE_MAX_BYTES, CORE_CHUNK_RECORDS, DLOG_MAX_HEADER_BYTES,
                         CORE_MAX_VALUES_SPAN, HASH_CHUNK_BYTES, CSV_ROWS_PER_CHUNK,
-                        MAX_BUCKETS, MAX_CSV_KEYS, AnalysisCancelled, LimitExceeded,
+                        MAX_BUCKETS, MAX_CSV_KEYS, MAX_RESPONSE_BYTES, META_RESERVE_BYTES, AnalysisCancelled, LimitExceeded,
                         SourceChanged, CacheWriteError)
 
 _check_cancel = storage.check_cancel
@@ -466,6 +466,11 @@ def open_handle(path, cache_root: Path, *, cancel=None, progress=None) -> tuple:
             _check_cancel(cancel)
             meta = dict(entry["meta"], handle=digest, fileName=path.name,
                         lodFactors={"level0": LOD_F0, "level1": LOD_F1})
+            names = [f"{kind}{ch}_l{level}{which}" for ch in meta["activeChannels"]
+                     for kind in "VIP" for level in (0, 1) for which in ("min", "max")]
+            # refuse before copying every array into bytes: /open must fit one response
+            if sum(entry["lod"][n].nbytes for n in names) > MAX_RESPONSE_BYTES - META_RESERVE_BYTES:
+                raise LimitExceeded("LOD payload exceeds the response limit")
             chunks, layout, cursor = [], [], 0
             for ch in meta["activeChannels"]:
                 for kind in "VIP":

@@ -35,8 +35,8 @@ def test_all_outputs_off_continues_after_write_failure(monkeypatch, failed_comma
     instrument.all_outputs_off()
 
     assert commands == [
-        "ABOR:TRAN (@1,2,3,4)",
-        "ABOR:ACQ (@1,2,3,4)",
-        "ABOR:ELOG (@1,2,3,4)",
-        "OUTP OFF,(@1,2,3,4)",
+        "ABOR:TRAN (@1,2,3)",
+        "ABOR:ACQ (@1,2,3)",
+        "ABOR:ELOG (@1,2,3)",
+        "OUTP OFF,(@1,2,3)",
     ]

@@ -475,6 +475,23 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
   assert.equal(choice.value, "2");
   assert.equal(field("current_limit_optional").value, "0.1");
   assert.equal(field("channel_delay_s").value, "0.002");
+  {
+    // an edit made while a channel switch is compiling must survive the response
+    const real = api.list_compile, calls = [];
+    let release;
+    const count = () => args[0].channels.reduce((n, c) => n + c.segments.length, 0);
+    api.list_compile = real; await action("run_list").fire("click"); const n0 = count();
+    api.list_compile = (...a) => { a = JSON.parse(JSON.stringify(a)); calls.push(a); return calls.length === 1 ? new Promise(r => { release = () => r(real(...a)); }) : real(...a); };
+    choice.value = "1"; const pending = choice.fire("change");
+    await action("delete").fire("click");
+    release(); await pending; await flush();
+    api.list_compile = real;
+    await action("run_list").fire("click");
+    assert.equal(count(), n0 - 1, "delete during switch must survive");
+    assert(calls.length >= 2, "switch was redone with the latest state");
+    assert.equal(choice.value, "1");
+    choice.value = "2"; await choice.fire("change"); await flush();
+  }
   const canvases = all().filter(n => n.tagName === "canvas");
   const hasColor = (canvas, color) => canvas.draws.some(d => d[1] === color);
   assert(canvases.every(c => hasColor(c, "#ffffff")));

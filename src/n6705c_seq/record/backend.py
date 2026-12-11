@@ -19,7 +19,7 @@ import numpy as np
 from n6705c.core.dlog import DlogConfig, DlogSession
 from n6705c.core.elog import ElogConfig, ElogRecorder, ElogSession, ElogState
 from n6705c.core.parsing import ElogSelection, parse_definite_block
-from n6705c.core.scpi import format_channel_list
+from n6705c.core.scpi import format_channel_list, quote_string
 from n6705c.core.session import ErrorQueueError
 
 from . import contracts as c
@@ -73,7 +73,7 @@ def _bounds(period, duration, fields):
 def _transfer(session, remote, part):
     # Keep transport/parsing outside the sink boundary. Core transfer combines
     # these with write_bytes, whose write/close errors may lack a filename.
-    raw = session.query_binary(f'MMEM:DATA? "{remote}"')
+    raw = session.query_binary(f"MMEM:DATA? {quote_string(remote)}")
     payload, _ = parse_definite_block(raw)
     with _disk(part):
         part.write_bytes(payload)
@@ -472,7 +472,7 @@ class _DlogBackend:
             _fsync_directory(final.parent)
             # Remote cleanup is allowed only after both local publications.
             try:
-                checked.write(f'MMEM:DEL "{remote}"')
+                checked.write(f"MMEM:DEL {quote_string(remote)}")
             except Exception as exc:
                 notes.append(f"Published DLOG; remote cleanup failed: {exc!r}")
                 try:
