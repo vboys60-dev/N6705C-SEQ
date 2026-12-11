@@ -273,6 +273,7 @@ A1 在 `start_together` 的 INIT 前送 `TRIG:ARB:SOUR IMM,(@...)` 並 write_che
 | sink | record_error_sink | ElogSinkError、磁碟／寫檔／rename 失敗 |
 | stuck | record_error_stuck | 已取得 token 的 run 收尾超時或 untimed 被 fault 拒絕 |
 | no_recording | record_error_no_recording | stop 無活躍工作／load 無完成檔／零筆不發布 |
+| no_data | record_error_no_data | ELOG 啟動後 max(5 秒, 3 個實際週期) 仍零筆，停止並提示在前面板 Meter Properties 取消電流量程 Auto |
 | stale | record_error_stale | gen 無效或 grant 簽發競態 |
 
 `CODE_I18N_KEY` 覆蓋每個 RecordCode；錯誤模板若含 `{error}` 必傳原始具體原因。未預期錯誤按階段 connect/fetch/sink 映射並留 cause，不能回未列的 code。執行例外與 gate fault 同時時，stuck 優先呈現，原始例外保存在 notes。terminal failed 不能帶可載入的 last_path。

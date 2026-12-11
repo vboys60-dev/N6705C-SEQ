@@ -201,6 +201,7 @@ STRINGS = {
     'record_error_sink': ('儲存錄製資料失敗：{error}', 'Failed to save recording data: {error}'),
     'record_error_stuck': ('錄製收尾逾時；請確認儀器狀態並重新開啟程式。', 'Recording cleanup timed out; check the instrument and restart the application.'),
     'record_error_no_recording': ('沒有已完成的錄製檔可載入。', 'No completed recording is available.'),
+    'record_error_no_data': ('儀器沒有回傳任何資料，已停止錄製。請在前面板 Meter Properties 取消電流量程的 Auto 後重試。', 'The instrument returned no data; recording stopped. Untick current range Auto in Meter Properties on the front panel and try again.'),
     'record_error_stale': ('檢視工作階段已過期，請重新操作。', 'The view session expired; please retry.'),
 }
 

@@ -36,10 +36,15 @@ Tail = Literal["drain_then_abort", "abort_then_drain"]
 ELOG_TAIL: Tail = "drain_then_abort"
 ELOG_FETCH_RECORDS = 16_384  # request ceiling; actual request may be smaller
 ELOG_FETCH_INTERVAL_S = 0.250
+ELOG_NO_DATA_S = 5.0
 
 
 class NoRecordsError(ValueError):
     """A recording contains no complete persisted records."""
+
+
+class NoDataError(NoRecordsError):
+    """The instrument returned no records before the initial data deadline."""
 
 
 class RecordCode(str, Enum):
@@ -56,6 +61,7 @@ class RecordCode(str, Enum):
     SINK = "sink"
     STUCK = "stuck"
     NO_RECORDING = "no_recording"
+    NO_DATA = "no_data"
     STALE = "stale"
 
 
@@ -266,5 +272,6 @@ I18N_KEYS: frozenset[str] = frozenset({
     "record_error_sink",
     "record_error_stuck",
     "record_error_no_recording",
+    "record_error_no_data",
     "record_error_stale",
 })

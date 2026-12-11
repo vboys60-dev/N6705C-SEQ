@@ -343,6 +343,21 @@ def test_worker_errors_close_release_and_never_publish(rig, where, exc, code):
         assert any(call[0] == "close" for call in rig.calls)
 
 
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_no_data_failure_reaches_ui_with_front_panel_instruction(rig, language):
+    i18n.set_lang(language)
+    rig.run_error = c.NoDataError("no records from instrument")
+    assert web_record._failure_code(rig.run_error, "fetch") is c.RecordCode.NO_DATA
+    assert rig.start() == {}
+    assert rig.entered.wait(1)
+    status = rig.finish()
+    assert status["state"] == "failed" and status["code"] == "no_data"
+    assert status["error"] == i18n.tr("record_error_no_data")
+    assert "Meter Properties" in status["error"] and "Auto" in status["error"]
+    events = rig.api.poll()
+    assert ["record", status] in events
+
+
 def test_core_error_types_keep_their_cause(rig):
     from n6705c.core.elog import ElogFetchError, ElogSinkError
     cause = OSError("original failure")

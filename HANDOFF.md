@@ -173,7 +173,8 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - B-ELOG H1–H7 全部通過：1 ms／10 ms 各 60 s、真 `RecordApi`（開始→running 0.11 s、停止→done 0.05 s、snapshot 遞增）、`duration` 自動結束、starting 階段停止無殘留、900 s 無 gap、通電 0.5 V 錄 10 s（V 平均與 MEAS 差 ≤ 0.007 mV）。DLOG 週期量化到 10.24 µs 格（要 1 ms 得 1.00352 ms，backend 允許一格差異）。
 - **風險**：長錄時鐘漂移（實際速率比 1/period 慢約 8.6 ppm，空區塊隨時間增加），≥1 h 可能誤報 `empty_backlog`／`tail_incomplete`；INIT 傳輸逾時後儀器狀態、無 INIT 時 `ABOR:ELOG` 是否報錯、60 s 大週期格點量化未確認；`hw_elog_h0.py` 的 `elog_arb` 通電探測尚需改成 N6781A 可用（`CURR` 需 current priority）。
 - **2026-12-11 雙通道實機**（N6705C `MY65000381`，CH1＋CH3 N6785A，V＋I，1 ms→1.00352 ms，輸出不由錄製開啟）：60 s 自動結束 59795 筆、手動停止 191 s 190198 筆、手動停止 978 s 974677 筆，與 `elapsed/period` 差 ≤ 0.007%，無 gap。使用者訂的上限是 30 分鐘，實跑到約 16 分鐘即停。
-- **面板 Auto 量程（疑似，未證實）**：使用者在前面板 Meter Properties 勾電流量程 Auto 後，ELOG 一開始就回空資料（0 筆、`empty_backlog` 累積、錯誤佇列乾淨，3 秒腳本可重現），之後恢復。故障當下 `SENS:CURR:RANG:AUTO?` 回 0，所以偵測／覆蓋方式未知；要先實機重現。
+- **面板 Auto 量程（已證實，2026-12-11）**：前面板 Meter Properties 勾電流量程 Auto → ELOG 一筆都不回（3 秒 0 筆、backlog 累積、錯誤佇列乾淨）；取消勾選 → 同一腳本 3038 筆。`SENS:CURR:RANG:AUTO?`／`SENS:ELOG:CURR:RANG:AUTO?` 勾不勾都回 0（程式偵測不到）；對 SENS／SENS:ELOG／SENS:DLOG 電流 AUTO 先 ON 再 OFF、設 MAX、只錄單一通道都解不掉（`*RST` 未試）。對策：ELOG 啟動後 `max(5 s, 3×實際週期)` 仍 0 筆就停止、不留檔，回 `no_data` 並提示取消面板 Auto（`ELOG_NO_DATA_S`）；停止鍵或時長在門檻前結束仍是 `no_recording`。實機驗證（`make_backend`，CH1＋CH3）：勾 Auto → 5.1 s 停止、不留檔；取消 → 15 s 收 14992 筆。GUI 上的訊息顯示只有 JS 測試覆蓋。
+- 輸出關閉時 ELOG 的 V、I 原始值剛好為 0，不是掉資料。
 
 ### 13.4 H8（待條件具備，各自記錄）
 LAN ≥15 min、≥1 h（含 H0 ≥4 h、USB＋LAN）、14585A 開檔（HW-P2）、Windows exe 錄一輪（`HANDOFF_WINDOWS.md` §8）、macOS 旗標暫開手動點過兩種模式、`scan_resources` 找不到 TCPIP 位址需先解。已知缺口：原生 `.part` 無法被 `recover_part()` 復原；覆寫舊檔時第二次 replace 失敗，舊 `complete=True` 旁檔會被 `complete=False` 取代（比配錯安全）。

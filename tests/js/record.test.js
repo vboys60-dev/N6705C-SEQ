@@ -194,7 +194,10 @@ test('record: terminal state stops polling, fetches once, and exposes openRecord
   assert.equal(h.statusRow.children[2].textContent, '12 records');
   assert.equal(h.statusRow.children[3].textContent, '2 gap events');
   await h.nodes('record_load')[0].click(); assert.equal(h.opens, 1);
-  h.record(status('a', 'failed', {error: 'failure'}));
+  for (const error of strings.get('record_error_no_data')) {
+    h.record(status('a', 'failed', {code: 'no_data', error}));
+    assert.ok(descendants(h.pane).some(node => !node.hidden && node.textContent === error));
+  }
   assert.equal(h.nodes('record_load')[0].hidden, true);
 });
 
