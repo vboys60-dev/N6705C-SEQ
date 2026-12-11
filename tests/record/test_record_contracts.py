@@ -60,7 +60,7 @@ def test_all_record_codes_have_distinct_existing_translations():
     assert {code.value for code in record.RecordCode} == {
         "disabled", "power", "analysis", "draining", "fault", "closing",
         "bad_config", "connect", "elog_unsupported", "fetch", "sink", "stuck",
-        "no_recording", "stale",
+        "no_recording", "no_data", "stale",
     }
     assert set(record.CODE_I18N_KEY) == set(record.RecordCode)
     assert len(set(record.CODE_I18N_KEY.values())) == len(record.RecordCode)

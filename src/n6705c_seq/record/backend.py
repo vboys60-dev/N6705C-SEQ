@@ -643,13 +643,16 @@ class _ElogBackend:
                 raise c.NoRecordsError("Recording cancelled before INIT:ELOG")
             session.start()
             started = time.monotonic()
+            no_data_s = max(c.ELOG_NO_DATA_S, 3 * period)
             status("running")
             recorder = ElogRecorder(
                 session, sink, interval=c.ELOG_FETCH_INTERVAL_S, tail=self._tail,
                 max_records=c.ELOG_FETCH_RECORDS, on_event=on_event,
                 on_error=lambda exc: notes.append(f"ELOG fetch failed: {exc!r}"),
                 on_cleanup=self._finishing)
-            recorder.run(stop=_Deadline(stop, started + cfg["duration_s"]))
+            recorder.run(stop=_Deadline(SimpleNamespace(is_set=lambda:
+                stop.is_set() or (records == 0 and time.monotonic() - started >= no_data_s)),
+                started + cfg["duration_s"]))
             self._finishing()
             elapsed = session.stats.elapsed
             notes.extend(n for n in session.notes if n not in notes)
@@ -661,6 +664,11 @@ class _ElogBackend:
             meta.update(elapsed_s=elapsed)
             status("stopping")
             if records == 0:
+                if (not stop.is_set() and cfg["duration_s"] >= no_data_s
+                        and time.monotonic() - started >= no_data_s):
+                    raise c.NoDataError(
+                        "The instrument returned no data; recording stopped. Untick current range "
+                        "Auto in Meter Properties on the front panel and try again.")
                 raise c.NoRecordsError("Recording contains no complete records")
             current = _target_state(targets)
             conflicts = [path for path, before in targets.items()

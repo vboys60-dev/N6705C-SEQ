@@ -75,6 +75,8 @@ def _failure_code(exc, phase):
 
     if isinstance(exc, _RecordFailure):
         return exc.code
+    if isinstance(exc, c.NoDataError):
+        return c.RecordCode.NO_DATA
     if isinstance(exc, c.NoRecordsError):
         return c.RecordCode.NO_RECORDING
     if isinstance(exc, ElogSinkError):

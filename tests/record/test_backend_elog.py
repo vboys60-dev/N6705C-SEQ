@@ -351,6 +351,44 @@ def test_zero_records_not_published(rig):
     assert_abort_order(rig)
 
 
+@pytest.mark.parametrize("period,threshold", [(0.001, 5.0), (60.0, 180.0)])
+def test_no_data_stops_at_threshold_without_files(rig, monkeypatch, period, threshold):
+    rig.cfg.update(period_s=period, duration_s=threshold + 10)
+    rig.io.on_query = lambda cmd: str(period) if cmd.startswith("SENS:ELOG:PER?") else None
+    monkeypatch.setattr(rig.io.base, "query_binary", lambda cmd: b"#10,#10\n")
+    started = rig.clock.now
+    with pytest.raises(c.NoDataError, match="Untick current range Auto") as caught:
+        run(rig)
+    assert _failure_code(caught.value, "fetch") == c.RecordCode.NO_DATA
+    assert threshold <= rig.clock.now - started < threshold + 0.1
+    assert rig.stop.is_set() is False
+    assert list(rig.final.parent.iterdir()) == []
+    assert_abort_order(rig)
+
+
+@pytest.mark.parametrize("user_stop", [False, True])
+def test_zero_records_before_threshold_keeps_no_records_error(rig, monkeypatch, user_stop):
+    monkeypatch.setattr(rig.io.base, "query_binary", lambda cmd: b"#10,#10\n")
+    with pytest.raises(c.NoRecordsError) as caught:
+        run(rig, emit=stop_at_running(rig, 1) if user_stop else None)
+    assert type(caught.value) is c.NoRecordsError
+    assert _failure_code(caught.value, "fetch") == c.RecordCode.NO_RECORDING
+    assert list(rig.final.parent.iterdir()) == []
+    assert_abort_order(rig)
+
+
+def test_no_data_deadline_never_triggers_after_first_records(rig, monkeypatch):
+    rig.cfg["duration_s"] = 12
+    def empty_after_first_fetch():
+        monkeypatch.setattr(rig.io.base, "query_binary", lambda cmd: b"#10,#10\n")
+    rig.io.after_fetch = empty_after_first_fetch
+    result = run(rig)
+    assert result["records"] > 0
+    assert result["elapsed_s"] == pytest.approx(12)
+    assert meta(rig)["complete"] is True
+    assert_abort_order(rig)
+
+
 @pytest.mark.parametrize("mode", ["overflow", "empty_backlog"])
 def test_overflow_and_empty_backlog_become_gaps_but_publish(rig, mode):
     if mode == "empty_backlog":
