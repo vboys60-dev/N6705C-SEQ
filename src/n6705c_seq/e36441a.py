@@ -163,18 +163,27 @@ def detect_model(resource: str, *, backend: str = "auto", timeout_ms: int = 10_0
         transport.close()
 
 
-def check_settings(query, channels: list[int]) -> None:
-    """Refuse continuous triggering, coupling, tracking or pairing before writes."""
-    checks = [(f"INIT:CONT? {format_channel_list(ch)}", ("0", "OFF")) for ch in channels]
+def check_settings(query, channels: list[int], *, check_errors=None) -> None:
+    """Confirm outputs off and refuse continuous triggering, coupling, tracking or pairing before writes."""
+    checks = [(f"OUTP? {format_channel_list(ch)}", ("0", "OFF")) for ch in channels]
+    checks += [(f"INIT:CONT? {format_channel_list(ch)}", ("0", "OFF")) for ch in channels]
     checks += [
         ("OUTP:COUP:CHAN?", ("NONE",)),
         ("OUTP:TRAC?", ("0", "OFF")),
         ("OUTP:PAIR?", ("OFF",)),
     ]
     for command, allowed in checks:
-        answer = query(command).strip().strip('"').upper()
-        if answer not in allowed:
-            raise PlanRejected(f"{command} returned {answer!r}; must be {'/'.join(allowed)}")
+        label = ", ".join(f"CH{ch}" for ch in channels)
+        remedy = ("turn all planned outputs off before running" if command.startswith("OUTP?")
+                  else f"set {command.split('?')[0]} to {'/'.join(allowed)} before running")
+        try:
+            answer = query(command).strip().strip('"').upper()
+            if check_errors is not None:
+                check_errors(command)
+            if answer not in allowed:
+                raise ValueError(f"{command} returned {answer!r}; must be {'/'.join(allowed)}")
+        except Exception as exc:  # noqa: BLE001 - unreadable settings are unsafe
+            raise PlanRejected(f"{label}: cannot confirm {command} ({exc}); {remedy}") from exc
 
 
 def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = False,
@@ -210,7 +219,8 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
         session, ch = where(r)
         frames.setdefault(id(session), (session, []))[1].append(ch)
     for session, chans in frames.values():
-        check_settings(session.query, chans)
+        session.read_errors()  # drop stale errors so they are not blamed on a check
+        check_settings(session.query, chans, check_errors=session.check_errors)
 
     touched: list[tuple[Session, int]] = []
     stop = stop or threading.Event()

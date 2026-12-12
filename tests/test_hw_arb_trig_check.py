@@ -150,6 +150,8 @@ class ArbTransportStub:
             return ""
         if command == "SYST:ERR?":
             return self.errors.pop(0) if self.errors else '0,"No error"'
+        if command == "OUTP:COUP:CHAN?":
+            return "NONE"
         if command == "*IDN?":
             return "Keysight,N6705C,TEST,F.1.1.0"
         if command == "SYST:CHAN:COUN?":
@@ -794,3 +796,21 @@ def test_all_yes_skips_slew_without_reset_authorisation(rig, tmp_path, capsys):
     assert not (tmp_path / "slew_commands.csv").exists()
     assert all((tmp_path / f"{name}.csv").exists() for name in hw.CHECKS if name != "slew")
     assert "Skipping slew" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reply", ["(@1,2)", "invalid", TimeoutError("unreadable")])
+def test_coupling_rejected_before_cleanup_or_any_write(rig, tmp_path, monkeypatch, reply):
+    transport, group = rig
+    original = transport.query
+    def query(command):
+        if command == "OUTP:COUP:CHAN?":
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return original(command)
+    monkeypatch.setattr(transport, "query", query)
+    writes = []
+    monkeypatch.setattr(transport, "write", writes.append)
+    with pytest.raises(hw.execute.PlanRejected, match="CH1.*coupl"):
+        run("bus_delay", tmp_path)
+    assert writes == []
