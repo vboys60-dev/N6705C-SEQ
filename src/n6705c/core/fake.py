@@ -1257,7 +1257,7 @@ class FakeN6705C:
                 channel.seq_steps.clear()
             return None
 
-        @on("[SOURce:]ARB:SEQuence:LENgth?")
+        @on("[SOURce:]ARB:SEQuence:LENGth?")
         def _seq_length(args: str) -> str:
             return self._join([str(len(c.seq_steps)) for c in self._channels_from(args)])
 
