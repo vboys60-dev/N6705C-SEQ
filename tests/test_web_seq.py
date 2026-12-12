@@ -1,6 +1,7 @@
 """Sequence bridge checks with fake dialogs and instruments."""
 
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import pytest
 from n6705c.core.group import InstrumentGroup
 from n6705c.core.session import ErrorQueueError
 from n6705c_seq import form, i18n, web_seq, webgui
+from n6705c_seq.analysis import contracts
 from n6705c_seq.execute import DEMO_SLOTS, OutputsNotConfirmedOff, PlanRejected, PlanStopped
 from n6705c_seq.web_seq import SeqApi
 
@@ -369,6 +371,25 @@ def test_all_off_routes_and_closes(api, threads, monkeypatch, model):
         if model == "N6705C" else [("off_resources", ["x"], web_seq.OFF_TIMEOUT_MS)])
     assert _results(api) == [["result", "info", i18n.tr("run_result"), i18n.tr("off_done")]]
     assert not (api._gate.state()[0] == "power")
+
+
+def test_all_off_rearms_timeout_for_each_resource(api, threads, monkeypatch):
+    monkeypatch.setattr(contracts, "POWER_FINISH_TIMEOUT_S", 0.25)
+    detected = []
+
+    def detect(resource, *, timeout_ms):
+        assert timeout_ms == web_seq.OFF_TIMEOUT_MS
+        detected.append(resource)
+        time.sleep(0.12)
+        return "E36441A"
+
+    monkeypatch.setattr(web_seq, "detect_model", detect)
+    monkeypatch.setattr(web_seq, "off_resources", lambda resources, **kwargs: None)
+    assert api.all_off(["first", "second", "third"], False) == {}
+    threads.pop().run()
+    assert detected == ["first", "second", "third"]
+    assert api._gate.state()[0] == "idle"
+    assert _results(api) == [["result", "info", i18n.tr("run_result"), i18n.tr("off_done")]]
 
 
 def test_all_off_mixed_models(api, threads, monkeypatch):
