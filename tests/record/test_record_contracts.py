@@ -37,7 +37,7 @@ def test_record_duration_rejects_one_second_over_99999_hours(validate):
 
 
 def test_record_backend_defaults_and_tail_constant():
-    assert record.RECORD_ENABLED is False
+    assert record.RECORD_ENABLED is True
     assert record.RECORD_BACKEND in {"elog", "dlog"}
     assert record.RECORD_BACKEND == "elog"
     assert record.ELOG_TAIL == "drain_then_abort"

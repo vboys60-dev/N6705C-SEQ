@@ -135,7 +135,7 @@ finally:
 
 ## C5 Backend Protocol 與資料流
 
-固定模組 `record/backend.py`；`_ElogBackend` 與 `_DlogBackend` 並存，不拆檔。`make_backend` 每次呼叫依 `contracts.RECORD_BACKEND` 分派，預設 `"elog"`，可由常數切回 `"dlog"`；未知值拋 ValueError。GUI 不提供 backend 選單，JS 不得傳 backend 名稱，`record_meta` 不新增欄位。`RECORD_ENABLED` 維持 `False`。
+固定模組 `record/backend.py`；`_ElogBackend` 與 `_DlogBackend` 並存，不拆檔。`make_backend` 每次呼叫依 `contracts.RECORD_BACKEND` 分派，預設 `"elog"`，可由常數切回 `"dlog"`；未知值拋 ValueError。GUI 不提供 backend 選單，JS 不得傳 backend 名稱，`record_meta` 不新增欄位。`RECORD_ENABLED=True`：2026-12 使用者裁決啟用。
 
 ```python
 make_backend(inst, cfg: Config, final_path: Path, *,
@@ -308,7 +308,7 @@ A1 在 `start_together` 的 INIT 前送 `TRIG:ARB:SOUR IMM,(@...)` 並 write_che
 
 ## C12 功能旗標
 
-`RECORD_ENABLED=False` 是唯一來源，record_meta.enabled 下發；不加入 CONFIG_KEYS、不改 ANALYSIS_ENABLED/LIST_VERIFIED。實機 H0、HW-P2 和整合審查過後由使用者決定是否啟用，本輪不開旗標。
+`RECORD_ENABLED=True` 是唯一來源，record_meta.enabled 下發；不加入 CONFIG_KEYS、不改 ANALYSIS_ENABLED/LIST_VERIFIED。2026-12 使用者裁決啟用。
 
 ## C13 H0 FAIL 的 DLOG 上限
 

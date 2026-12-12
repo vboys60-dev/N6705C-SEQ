@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Callable, Literal, NotRequired, Protocol, TypedDict
 
-RECORD_ENABLED = False
+RECORD_ENABLED = True
 BackendKind = Literal["elog", "dlog"]
 RECORD_BACKEND: BackendKind = "elog"
 SNAPSHOT_MAX_POINTS = 2000
