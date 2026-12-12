@@ -5,13 +5,11 @@ from __future__ import annotations
 import copy
 import json
 import math
-import tempfile
 from dataclasses import asdict
-from pathlib import Path
 
 from . import synth
 from .i18n import tr
-from .listplan import FIELDS, SENSE_MODES, SHAPES, TIMES, ChannelList, ListPlan, Segment, load_json
+from .listplan import FIELDS, SENSE_MODES, SHAPES, TIMES, ChannelList, ListPlan, Segment, parse_plan
 
 SHAPE_NAMES = ("Step", "Ramp", "Trapezoid", "Sine", "Triangle", "Staircase", "Exponential")
 
@@ -102,13 +100,10 @@ def plan_to_dict(plan: ListPlan) -> dict:
 
 def plan_from_dict(raw: dict) -> ListPlan:
     try:
-        text = json.dumps(raw)
+        copied = json.loads(json.dumps(raw))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"plan: cannot read JSON: {exc}") from exc
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "plan.json"
-        path.write_text(text, encoding="utf-8")
-        return load_json(path)
+    return parse_plan(copied)
 
 
 def _time_label(seconds):

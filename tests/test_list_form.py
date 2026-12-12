@@ -209,7 +209,12 @@ def test_plan_roundtrip_matches_json(tmp_path):
     write_json(original, path)
     raw = list_form.plan_to_dict(original)
     assert "version" not in raw
-    assert list_form.plan_from_dict(raw) == load_json(path) == original
+    before = copy.deepcopy(raw)
+    converted = list_form.plan_from_dict(raw)
+    assert converted == load_json(path) == original
+    assert raw == before
+    converted.channels[0].segments[0].params["end"] = 9
+    assert raw == before
     raw["channels"][0]["segments"][0]["params"]["end"] = 8
     assert original.channels[0].segments[0].params["end"] == 1
 
@@ -342,3 +347,16 @@ def test_compilation_exception_keeps_thumbnails(monkeypatch):
 @pytest.mark.parametrize("value, expected", [(0.1, "0.1"), (1.0, "1"), (0.00001024, "1.024e-05")])
 def test_format_number_uses_shortest_repr(value, expected):
     assert list_form.format_number(value) == expected
+
+
+def test_plan_serialization_errors_are_wrapped():
+    import json
+
+    circular = {}
+    circular["self"] = circular
+    for raw in ({"channels": set()}, circular):
+        with pytest.raises((TypeError, ValueError)) as error:
+            json.dumps(raw)
+        with pytest.raises(ValueError) as converted:
+            list_form.plan_from_dict(raw)
+        assert str(converted.value) == f"plan: cannot read JSON: {error.value}"

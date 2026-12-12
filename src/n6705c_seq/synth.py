@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from n6705c.core.arb import ArbSpec, ConstantDwellArb
 from n6705c.core.arb.models import (
-    CDWELL_COUNT_MAX,
     CDWELL_DWELL_GRANULARITY,
     CDWELL_DWELL_MAX,
     CDWELL_DWELL_MIN,
@@ -15,6 +14,7 @@ from n6705c.core.arb.models import (
 )
 from n6705c.core.function import ChannelFunction
 
+from . import listplan
 from .listplan import FIELDS, TIMES, ChannelList, ListPlan, Segment
 
 WARN_PTS_PER_PERIOD = 20
@@ -117,47 +117,23 @@ def _check_segment(seg: Segment, dwell: float, where: str, c: Compiled) -> None:
             c.warnings.append(f"{where}: {key} has fewer than {WARN_PTS_PER_EDGE} points; edge may be too coarse")
 
 
-def _validate(plan: ListPlan, live: list[ChannelList], c: Compiled) -> None:
-    if type(plan.repeat) is not int or not 1 <= plan.repeat <= CDWELL_COUNT_MAX:
-        c.errors.append(f"plan: repeat must be in 1..{CDWELL_COUNT_MAX}")
-    seen = set()
-    for ch in live:
-        where = f"CH{ch.channel}"
-        if type(ch.channel) is not int or ch.channel < 1 or ch.channel in seen:
-            c.errors.append(f"{where}: channel must be a unique positive integer")
-        seen.add(ch.channel)
-        if not math.isfinite(ch.delay) or ch.delay < 0:
-            c.errors.append(f"{where}: delay must be a finite number >= 0")
-        if ch.current_limit is not None and (not math.isfinite(ch.current_limit) or ch.current_limit <= 0):
-            c.errors.append(f"{where}: current_limit must be > 0")
-        for i, seg in enumerate(ch.segments, start=1):
-            where = f"CH{ch.channel} segment {i}"
-            if seg.shape not in FIELDS or set(seg.params) != set(FIELDS[seg.shape]):
-                c.errors.append(f"{where}: shape or params fields do not match")
-                continue
-            if type(seg.repeat) is not int or seg.repeat < 1:
-                c.errors.append(f"{where}: repeat must be an integer >= 1")
-            for key, v in seg.params.items():
-                if type(v) not in (int, float) or not math.isfinite(v):
-                    c.errors.append(f"{where}: {key} must be a finite number")
-                elif key in ("frequency", "tau") and v <= 0:
-                    c.errors.append(f"{where}: {key} must be > 0")
-                elif key in TIMES and v < 0:
-                    c.errors.append(f"{where}: {key} must be >= 0")
-                elif key == "n_steps" and (type(v) is not int or v < 1):
-                    c.errors.append(f"{where}: n_steps must be an integer >= 1")
+def _validate(plan: ListPlan, c: Compiled) -> None:
+    try:
+        listplan.parse_plan(asdict(plan))
+    except ValueError as exc:
+        c.errors.append(str(exc))
 
 
 def compile_plan(plan: ListPlan) -> Compiled:
     """Compile without raising; errors prevent execution."""
     c = Compiled(0.0, 0, {}, {}, {}, {}, [], [])
     try:
+        _validate(plan, c)
+        if c.errors:
+            return c
         live = [ch for ch in plan.channels if ch.enabled and ch.segments]
         if not live:
             c.errors.append("no enabled channel with segments")
-            return c
-        _validate(plan, live, c)
-        if c.errors:
             return c
         for ch in live:
             for i, seg in enumerate(ch.segments, start=1):
