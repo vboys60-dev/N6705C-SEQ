@@ -2,7 +2,7 @@
 
 多台 N6705C 的**上電時序**工具。讀 CSV 表（每通道：延遲、低/高電壓、上升/維持/下降時間），在多台主機上依表上電。設計兩台（8 通道），程式不限台數。
 
-最後更新：2026-12-12　`main` 487eaaa（PR #59 之後）；**未提交的修正在 `fix/preoutput-checks`（§0.1）**。該分支 pytest 1845 過／7 跳過；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
+最後更新：2026-12-12　`main` 3276de6（PR #64 之後）；**開輸出前檢查在 PR #65（`fix/preoutput-checks`，未合併，卡 `EMUL?` 實機驗證，§0.1）**。pytest 1854 過／7 跳過（PR #65 分支）；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
 
 | 區塊 | 狀態 |
 |---|---|
@@ -11,7 +11,7 @@
 | E36441A | 程式與驗證腳本完成，核心假設未實機驗證（§10） |
 | 離線分析報告（第三分頁） | 已啟用；Windows 11 實機未驗（§11） |
 | 搜尋儀器 | USB 實機通過；LAN、Windows 未驗（§12） |
-| 即時紀錄 | 程式完成，`RECORD_ENABLED=False`；USB 實機通過，LAN／長時間未驗（§13） |
+| 即時紀錄 | 程式完成，`RECORD_ENABLED=True`（PR #61，2026-12-12 使用者裁決）；USB 實機通過，LAN／長時間未驗（§13） |
 | 審查修復、停止流程、UI 主題 | 完成（§14、§15） |
 
 ## 0. 先讀這幾件事
@@ -22,7 +22,7 @@
 3. 遠端：<https://github.com/vboys60-dev/N6705C-SEQ>（`main`）。換機器 `pip install -e ".[dev]"`。
 4. 使用者用繁體中文；每個功能／Track 等使用者說「開工」才動程式碼；commit／push／PR／merge 都等使用者明說。
 5. `hw_arb_results/`、`hw_list_results/` 是實機輸出資料夾，不要 commit。
-6. 本機 `test/record-enabled` 分支（`RECORD_ENABLED=True`）**不得合併**；新工作一律從 `main` 開。
+6. 新工作一律從 `main` 開。本機 `test/record-enabled` 分支已無用（旗標已在 main 開啟），可刪（等使用者同意）。
 
 ## 0.1 進行中：`fix/preoutput-checks`（2026-12-12）
 
@@ -103,7 +103,17 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 3. List H 量測（§9）、E36441A（§10）、即時紀錄 H8（§13.4）。
 4. E36441A 上點停止鈕；耦合通道被一起開啟的真實行為（僅模擬器）。
 
-**待使用者裁決**：是否打開 `RECORD_ENABLED`；sequence 步驟編號（§13.2）；正常結束時會關掉所有已連線機台的**全部通道**（含表格外）是否為要的行為；是否支援 `hold_dc` 後帶電接續。
+**使用者 2026-12-12 已裁決**：打開 `RECORD_ENABLED`（PR #61 已合併）；sequence 步驟從 0 起算（PR #62 已合併）；正常結束關掉已連線機台的**全部通道**（含表格外）；支援 `hold_dc` 後帶電接續。
+
+**修復路線（Opus 規劃 → Codex sol 編寫 → Opus 驗收；規劃全文不在 repo，摘要如下）**
+- 第 1 波**已合併**：T1 RECORD_ENABLED（#61）、T2 步驟從 0 起算＋模擬器 `LENGth?`（#62）、T3 全部關閉逐台重新計時（#63）、T4 List 驗證合一 `listplan.parse_plan`（#64）。
+- P0 PR #65 合併後（先做 `EMUL?` 實機查詢）：
+  - 第 2 波 T5 `execute.py`：兩台逐台 `OUTP ON` 前檢查停止；`_fetch` 每通道前檢查停止；ARB 逐通道 load 前檢查停止；探測失敗 transport 只關一次；補「正常結束關表格外通道」測試（N6705C 已會關）。T6 `e36441a.py`：settle 改 `stop.wait`（3 個 patch `time.sleep` 的測試要改）；正常／例外結束對表格外通道只送 `OUTP OFF`（不動 SLEW）。
+  - 第 3 波 T7：擷取前快照 `SENS:SWE:POIN?／TINT?／OFFS:POIN?`、`TRIG:ACQ:SOUR?`，`outputs_off` 後復原（失敗只記 log）；需實機 H-C。
+  - 第 4 波 T8 `hold_dc` 帶電接續：`--resume`／GUI 勾選才生效，預設不變；只放行 `OUTP?` 明確為 1、`VOLT:MODE?=FIX`、`|VOLT?−起點|≤0.01 V`（校準常數）、感測線一致的通道；hold 正常結束要把電位 pin 回設定值（`VOLT`＋`VOLT:MODE FIX`）；接續中錯誤／停止全部關閉；E36441A 不支援。**先做實機 H-R**（`--hold-dc` 後查 `VOLT?`／`VOLT:MODE?`；送 `VOLT <高點>` 看突波）；有突波要重新設計。
+  - T9：本檔其餘過時敘述、README `--resume`、§13.5 同步清單加 `arb/sequence.py`、`HANDOFF_WINDOWS.md` 第 99、101 行的 `RECORD_ENABLED=False`。
+- 不做：連線逾時期間、單一 block 寫到一半的停止（pyvisa 卡 C 層，不能從別的執行緒關 session）。
+- 實機待驗：EMUL（擋 #65）、H-R（擋 T8）、H-S（2 步 sequence 無多餘預設步驟）、H-C、H-E（E36441A 全通道關）、H-G（兩台停止）、H8。
 
 **2026-12-12 審查剩下未修（皆低）**
 - 兩台時第一台開輸出期間按停止，第二台仍收到 `OUTP ON` 才關（`execute._apply_levels`；與 §14「`OUTP ON` 前都檢查」不符，修法：逐台迴圈前檢查，不改 core `set_output`）。
@@ -172,7 +182,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 
 ## 13. 即時資料紀錄與 ARB 修補
 
-契約 `docs/live-logging-contract.md`（C1–C13）。**`record/contracts.py` 的 `RECORD_ENABLED=False`，使用者看不到**；`RECORD_BACKEND="elog"`（可切 `"dlog"`）。
+契約 `docs/live-logging-contract.md`（C1–C13）。**`record/contracts.py` 的 `RECORD_ENABLED=True`（H8 未驗：LAN、≥1 h、Windows exe；≥1 h 可能因 8.6 ppm 速率差誤報 `empty_backlog`）**；`RECORD_BACKEND="elog"`（可切 `"dlog"`）。
 
 ### 13.1 架構
 - Viewer 分頁內「檢視／錄製」兩模式互斥；錄製拿 power token，停止後釋放並載入 `.dlog`；程式放 `analysis/` 之外（`record/`、`web_record.py`）。
@@ -183,7 +193,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 
 ### 13.2 ARB 修補
 - `INIT:TRAN` 前送 `TRIG:ARB:SOUR IMM`（殘留 BUS 會擋住起跑）；slew 前檢僅 override=0 且 rate<required 警告。
-- 待裁決：sequence 步驟編號官方 0..99、程式送 1..100（`arb/sequence.py`），實機證據偏向從 0 起算（單台單次）。
+- sequence 步驟編號已改從 0 起算（官方 0..99；PR #62）。E.02.09 在 `ARB:SEQ:RES` 後留一個預設步驟，待 H-S 確認。**core 變更**，§13.5 同步清單要加 `arb/sequence.py`。
 - `hw_arb_trig_check.py` 的 `TRIG:ARB:SOUR?`／帶通道寫法在 E.02.09 仍會失敗。
 
 ### 13.3 實機結果（USB，E.02.09.3271）
@@ -207,7 +217,7 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 
 自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`arb/multi.py`、`arb/runner.py`。
 
-## 14. 審查與修復（PR #31–#59）
+## 14. 審查與修復（PR #31–#64）
 
 流程：Codex 審查 → Opus 複核 → 任務拆分 → Codex 各開 worktree 並行 → Opus 驗收（突變驗證）→ 合併。已修的問題看 git log；以下是**改動時不可退回的行為**：
 
