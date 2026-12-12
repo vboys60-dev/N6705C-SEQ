@@ -118,6 +118,7 @@ class FakeChannel:
     sense_source: str = "INT"
     voltage_bandwidth: str = "LOW"
     source_priority: str = "VOLT"
+    emulation: str = "PS4Q"
     questionable: int = 0
 
     # ACQuire (scope) state
@@ -1065,6 +1066,10 @@ class FakeN6705C:
                     continue
                 channel.voltage_bandwidth = value
             return None
+
+        @on("[SOURce:]EMULation?")
+        def _emulation_q(args: str) -> str:
+            return self._join([c.emulation for c in self._channels_from(args)])
 
         @on("[SOURce:]FUNCtion?")
         def _priority_q(args: str) -> str:

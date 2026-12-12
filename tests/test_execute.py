@@ -1075,3 +1075,77 @@ def test_fire_together_reports_root_cause_not_barrier_error():
     for actions in ([late, bad], [bad, late]):
         with pytest.raises(ValueError, match="root cause"):
             fire_together(actions)
+
+
+@pytest.mark.parametrize("header, reply", [
+    ("FUNC", "CURR"), ("FUNC", ""), ("FUNC", TimeoutError("unreadable")),
+    ("EMUL", "BATT"), ("EMUL", ""), ("EMUL", "unknown"),
+    ("EMUL", TimeoutError("unreadable")),
+])
+def test_smu_mode_rejected_before_writes_on_any_frame(monkeypatch, header, reply):
+    from n6705c_seq import execute
+
+    group = InstrumentGroup.demo(frames=2, slots=("N6781A",))
+    session = group.instruments[1].session
+    original = session.query
+    def query(command):
+        if command == f"{header}? (@1)":
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return original(command)
+    monkeypatch.setattr(session, "query", query)
+    writes = []
+    for inst in group.instruments:
+        monkeypatch.setattr(inst.session, "write", writes.append)
+    with pytest.raises(execute.PlanRejected, match="CH5.*before running"):
+        run_plan(group, [row(1), row(5)])
+    assert writes == []
+
+
+@pytest.mark.parametrize("emulation", ["PS4Q", "PS2Q", "PS1Q"])
+def test_smu_power_supply_modes_and_non_smu_query_boundary(monkeypatch, emulation):
+    group = InstrumentGroup.demo(frames=1, slots=("N6781A", "N6752A"))
+    transport = group.instruments[0].session._transport
+    transport.channels[1].emulation = emulation
+    run_plan(group, [row(1), row(2)])
+    assert "FUNC? (@1)" in transport.command_log
+    assert "EMUL? (@1)" in transport.command_log
+    assert "FUNC? (@2)" not in transport.command_log
+    assert "EMUL? (@2)" not in transport.command_log
+
+
+@pytest.mark.parametrize("reply", ["1", "ON", "", "garbage", "0,0", TimeoutError("unreadable")])
+def test_output_not_confirmed_off_rejected_on_all_frames(monkeypatch, reply):
+    from n6705c_seq import execute
+
+    group = demo(2)
+    session = group.instruments[1].session
+    original = session.query
+    def query(command):
+        if command == "OUTP? (@1)":
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return original(command)
+    monkeypatch.setattr(session, "query", query)
+    writes = []
+    for inst in group.instruments:
+        monkeypatch.setattr(inst.session, "write", writes.append)
+    with pytest.raises(execute.PlanRejected, match="CH5.*turn all planned outputs off"):
+        run_plan(group, [row(1), row(5)])
+    assert writes == []
+
+
+def test_unplanned_output_on_does_not_block_and_hold_dc_rerun_is_rejected(monkeypatch):
+    from n6705c_seq import execute
+
+    group = demo(1)
+    group.set_output([2], True)
+    run_plan(group, [row(1)], hold_dc=True)
+    writes = []
+    monkeypatch.setattr(group.instruments[0].session, "write", writes.append)
+    with pytest.raises(execute.PlanRejected, match="CH1.*turn all planned outputs off"):
+        run_plan(group, [row(1)])
+    assert writes == []
+    assert group.output_state([1, 2]) == {1: True, 2: True}

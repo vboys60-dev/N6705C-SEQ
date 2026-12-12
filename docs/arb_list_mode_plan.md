@@ -157,7 +157,7 @@ class ListTab(ttk.Frame):
 | R4 | 段內 repeat：`u = τ − T·(⌈τ/T⌉ − 1)`，把 τ 對應回 (0, T] | 一條公式處理所有波形；Sine 整段一次算，頻率不會因每週期取整而偏 |
 | R5 | 通道延遲：`round(delay/dwell)` 點，值＝`value(第一段, 0)` | 同 core `delay.py` 的做法：延遲是起始電壓的平線 |
 | R6 | 補齊：每通道補「最後一點的值」到 `N = max(各通道點數)` | 設計文件 §2.5 |
-| R7 | `ArbSpec(count=plan.repeat, terminate_last=True)`；`ChannelFunction.voltage = levels[0]` | 同 CSV 模式：一直維持最後電壓，結束時由 `run_functions` 決定要不要關輸出（`keep_on=plan.hold_last`） |
+| R7 | `ArbSpec(count=plan.repeat, terminate_last=True)`；`ChannelFunction.voltage = value(ch.segments[0], 0)`（第一段起點） | 同 CSV 模式：一直維持最後電壓，結束時由 `run_functions` 決定要不要關輸出（`keep_on=plan.hold_last`） |
 
 `value(seg, u)` 定義（`d`＝delay，`lo/hi` 見各式）：
 
@@ -227,7 +227,7 @@ def check_segment(seg, dwell, ...):
 ```
 def to_functions(plan, c):
     if c.errors: raise ValueError("; ".join(c.errors))
-    return [ChannelFunction(channel=ch.channel, voltage=c.levels[ch.channel][0],
+    return [ChannelFunction(channel=ch.channel, voltage=value(ch.segments[0], 0),
                             current=ch.current_limit or 0.0, output_on=True, arb_enabled=True, delay=0.0,
                             spec=ArbSpec(channel=ch.channel,
                                          waveform=ConstantDwellArb(levels=c.levels[ch.channel], dwell=c.dwell),
@@ -324,4 +324,4 @@ sinebw  ：CH1 實際負載，Sine offset 2 V、振幅 1 V，f = 10/30/100/300/1
 - 自動 dwell：P = 100 s → dwell = ceil(100/65535/10.24 µs)·10.24 µs，且總點數 ≤ 65,535。
 - 手動 dwell 太小 → `errors` 有「超過 65,535」；Sine 每週期 < 10 點 → `errors`；10–20 點 → `warnings`。
 - 段落接縫跳 2 V → `warnings` 有接縫警告，`errors` 沒有。
-- `to_functions`：`count == plan.repeat`、`terminate_last` 是 True、`voltage == levels[0]`。
+- `to_functions`：`count == plan.repeat`、`terminate_last` 是 True、`voltage == value(ch.segments[0], 0)`。

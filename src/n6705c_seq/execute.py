@@ -15,6 +15,7 @@ import time
 from typing import Callable
 
 from n6705c.core.arb import ArbSpec, ArbState, GroupArbRunner
+from n6705c.core.arb.models import ArbLimits
 from n6705c.core.capability import SMU_MODELS
 from n6705c.core.group import MAX_FRAMES, GlobalChannel, InstrumentGroup
 from n6705c.core.instrument import N6705C
@@ -218,10 +219,46 @@ def _check_coupling(group: InstrumentGroup, functions) -> None:
             answer = "".join(raw.split()).replace('"', '').replace("'", '').upper()
             coupled = set() if answer in ("", "0", "NONE") else set(parse_channel_list(answer)) - {0}
         except Exception as exc:  # noqa: BLE001 - every unreadable coupling state is unsafe
-            raise PlanRejected(f"frame {frame}: cannot check coupling ({exc})") from exc
+            raise PlanRejected(f"frame {frame} CH{channels[0]}: cannot check coupling ({exc}); verify output coupling before running") from exc
         planned = set(channels)
         if coupled & planned and coupled - planned:
-            raise PlanRejected(f"frame {frame}: coupled channels {sorted(coupled)} extend beyond plan channels {sorted(planned)}")
+            raise PlanRejected(f"frame {frame} CH{channels[0]}: coupled channels {sorted(coupled)} extend beyond plan channels {sorted(planned)}; disable coupling or include all coupled channels before running")
+
+
+def _check_outputs_off(group: InstrumentGroup, functions) -> None:
+    """Refuse any planned output not explicitly confirmed off, without writes."""
+    for fn in functions:
+        instrument, local = group.instrument_for(fn.channel)
+        command = f"OUTP? {format_channel_list(local)}"
+        try:
+            answer = instrument.session.query(command).strip().strip('"').upper()
+            instrument.session.check_errors(command)
+            if answer not in ("0", "OFF"):
+                raise ValueError(f"{command} returned {answer!r}")
+        except Exception as exc:  # noqa: BLE001 - unreadable output is unsafe
+            raise PlanRejected(
+                f"CH{fn.channel}: output is not confirmed off ({exc}); turn all planned outputs off before running"
+            ) from exc
+
+
+def _check_smu_mode(group: InstrumentGroup, functions) -> None:
+    """SMUs must already be in voltage-priority power-supply mode."""
+    for fn in functions:
+        instrument, local = group.instrument_for(fn.channel)
+        if not instrument.capabilities[local].supports_priority:
+            continue
+        for header, allowed, remedy in (
+            ("FUNC", ("VOLT",), "select voltage priority (FUNC VOLT)"),
+            ("EMUL", ("PS4Q", "PS2Q", "PS1Q"), "select power-supply emulation (EMUL PS4Q/PS2Q/PS1Q)"),
+        ):
+            command = f"{header}? {format_channel_list(local)}"
+            try:
+                answer = instrument.session.query(command).strip().strip('"').upper()
+                instrument.session.check_errors(command)
+                if answer not in allowed:
+                    raise ValueError(f"{command} returned {answer!r}")
+            except Exception as exc:  # noqa: BLE001 - unreadable mode is unsafe
+                raise PlanRejected(f"CH{fn.channel}: cannot confirm SMU {header} mode ({exc}); {remedy} before running") from exc
 
 
 def _check_idle(group: InstrumentGroup, functions) -> None:
@@ -559,6 +596,16 @@ def run_functions(
                 f"CH{fn.channel} ({capability.model}): "
                 "electronic-load modules cannot be used as supply channels; use another channel"
             )
+    for fn in functions:
+        instrument, local = group.instrument_for(fn.channel)
+        limits = ArbLimits.for_channel(instrument.capabilities[local], "VOLT")
+        if not limits.level_min <= fn.voltage <= limits.level_max:
+            raise PlanRejected(
+                f"CH{fn.channel}: initial DC voltage {fn.voltage:g} is outside the channel range "
+                f"{limits.level_min:g}..{limits.level_max:g}; adjust the starting voltage before running"
+            )
+    _check_smu_mode(group, functions)
+    _check_outputs_off(group, functions)
     _check_coupling(group, functions)
     _check_idle(group, functions)
     _check_rise_delay(group, functions)
