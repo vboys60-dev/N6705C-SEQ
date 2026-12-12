@@ -7,7 +7,7 @@ import pytest
 
 from n6705c.core.arb.models import ArbSpec, RampArb
 from n6705c.core.arb.multi import MultiArbRunner
-from n6705c.core.arb.runner import ArbState
+from n6705c.core.arb.runner import ArbState, SequenceRunner
 from n6705c.core.arb.sequence import ArbSequence, SequenceStep
 from n6705c.core.capability import ChannelCapability
 from n6705c.core.instrument import N6705C
@@ -146,3 +146,38 @@ def test_empty_multi_arm_and_trigger_do_no_io():
 
     assert multi.state is ArbState.IDLE
     assert transport.commands == []
+
+
+@pytest.mark.parametrize("step_count", [2, 100])
+def test_sequence_commands_use_zero_based_step_indices(step_count):
+    sequence = ArbSequence(
+        1,
+        [SequenceStep(RampArb(), pacing="TRIG", count=3) for _ in range(step_count)],
+    )
+
+    commands = sequence.configure_commands()
+
+    assert "ARB:SEQ:STEP:FUNC:SHAP RAMP,0,(@1)" in commands
+    assert "ARB:SEQ:STEP:FUNC:SHAP RAMP,1,(@1)" in commands
+    step_commands = [cmd for cmd in commands if cmd.startswith("ARB:SEQ:STEP:")]
+    indices = {int(cmd.rsplit(",", 2)[1]) for cmd in step_commands}
+    assert indices == set(range(step_count))
+    assert max(indices) == step_count - 1
+    assert not any(f",{step_count},(@1)" in cmd for cmd in step_commands)
+
+
+@pytest.mark.parametrize("step_count", [2, 100])
+def test_sequence_runner_load_reports_exact_step_count(step_count):
+    instrument = N6705C.demo()
+    try:
+        sequence = ArbSequence(
+            1, [SequenceStep(RampArb()) for _ in range(step_count)]
+        )
+        runner = SequenceRunner(instrument, sequence)
+
+        runner.load()
+
+        assert runner.state is ArbState.LOADED
+        assert instrument.session.query_int("ARB:SEQ:LENG? (@1)") == step_count
+    finally:
+        instrument.close()

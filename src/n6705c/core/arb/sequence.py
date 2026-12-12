@@ -182,7 +182,7 @@ class ArbSequence:
             f"ARB:SEQ:RES {chan}",
             f"ARB:FUNC:SHAP SEQ,{chan}",
         ]
-        for index, step in enumerate(self.steps, start=1):
+        for index, step in enumerate(self.steps, start=0):
             commands.append(
                 f"ARB:SEQ:STEP:FUNC:SHAP {step.waveform.shape},{index},{chan}"
             )
