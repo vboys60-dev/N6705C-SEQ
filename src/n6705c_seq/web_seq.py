@@ -209,9 +209,9 @@ class SeqApi:
 
     def _off_work(self, resources, token):
         try:
-            self._finishing(token)
             failures = []
             for number, r in enumerate(resources, 1):
+                self._finishing(token)
                 try:
                     if detect_model(r, timeout_ms=OFF_TIMEOUT_MS) == "E36441A":
                         off_resources([r], timeout_ms=OFF_TIMEOUT_MS)
@@ -224,6 +224,7 @@ class SeqApi:
                 except Exception as exc:
                     failure = f"{number}: {r}: {exc}"
                     try:
+                        self._finishing(token)
                         _blind_off(r)
                     except Exception as blind_exc:
                         failure += f"; blind OFF failed: {blind_exc}"
