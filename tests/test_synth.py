@@ -1,4 +1,5 @@
 import math
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from n6705c.core.arb.models import CDWELL_DWELL_GRANULARITY, CDWELL_DWELL_MAX, C
 from n6705c.core.function import ChannelFunction
 from n6705c.core.group import InstrumentGroup
 from n6705c_seq.execute import DEMO_SLOTS, run_functions
-from n6705c_seq.listplan import ChannelList, ListPlan, Segment, load_json
+from n6705c_seq.listplan import ChannelList, ListPlan, Segment, load_json, parse_plan
 from n6705c_seq.synth import auto_dwell, base_duration, channel_duration, compile_plan, to_functions, value
 
 
@@ -269,3 +270,20 @@ def test_list_demo_compiles_and_runs_to_completion_with_outputs_off():
 def test_invalid_segment_diagnostic_keeps_channel_and_segment_location():
     c = compile_plan(ListPlan([ChannelList(2, segments=[ramp(), ramp(), periodic(frequency=0)])]))
     assert c.errors == ["CH2 segment 3: frequency must be > 0"]
+
+
+@pytest.mark.parametrize("channels", [[], [ChannelList(1, segments=[ramp()])]])
+def test_in_memory_repeat_error_matches_parser(channels):
+    plan = ListPlan(channels, repeat=0)
+    with pytest.raises(ValueError) as error:
+        parse_plan(asdict(plan))
+    assert str(error.value) == "plan: repeat must be an integer >= 1"
+    assert compile_plan(plan).errors == [str(error.value)]
+
+
+def test_disabled_channel_is_validated_before_compiling():
+    plan = ListPlan([ChannelList(1, segments=[ramp()]),
+                     ChannelList(2, enabled=False, segments=[periodic(frequency=0)])])
+    with pytest.raises(ValueError) as error:
+        parse_plan(asdict(plan))
+    assert compile_plan(plan).errors == [str(error.value)]

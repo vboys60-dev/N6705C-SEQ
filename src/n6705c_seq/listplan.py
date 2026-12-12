@@ -94,6 +94,11 @@ def load_json(path: str | Path) -> ListPlan:
             raw = json.load(handle)
     except (OSError, UnicodeError, TypeError, ValueError) as exc:
         raise ValueError(f"plan: cannot read JSON: {exc}") from exc
+    return parse_plan(raw)
+
+
+def parse_plan(raw) -> ListPlan:
+    """Parse a plan object, reporting format errors with their location."""
     _object(raw, "plan")
     repeat = raw.get("repeat", 1)
     _integer(repeat, "repeat", "plan")
