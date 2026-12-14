@@ -279,13 +279,14 @@ class SeqApi:
                              on_warning=lambda text: self._seq_result("warning", text))
                 finally:
                     self._finishing(token)
-                text = self._done_text(hold_dc, runner.stopped)
-                if cap and "error" in cap:
+                failed = bool(cap) and "error" in cap  # run_plan switched off, hold_dc or not
+                text = self._done_text(hold_dc and not failed, runner.stopped)
+                if failed:
                     text += tr("capture_error", error=cap.pop("error"))
                 if cap:
                     self._measured["seq"] = cap
                     self._emit(["measured", "seq"])
-                self._seq_result("info", text)
+                self._seq_result("warning" if failed else "info", text)
             except PlanStopped:
                 self._seq_result("info", tr("sequence_stopped"))
             except Exception as exc:

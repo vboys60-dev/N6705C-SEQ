@@ -268,10 +268,12 @@ def test_capture_overlay_and_capture_error(api, threads, monkeypatch):
 
     monkeypatch.setattr(web_seq, "run_plan", run)
     api._measured["seq"] = {2: (1, [4])}
-    assert api.seq_run(_raw(), ["x"], False, False, True) == {}
+    assert api.seq_run(_raw(), ["x"], False, True, True) == {}
     assert api._measured["seq"] == {}
     threads.pop().run()
     events = _legacy_events(api)
+    result = next(e for e in events if e[0] == "result")
+    assert result[1] == "warning" and i18n.tr("sequence_done") in result[3]  # hold_dc, but off
     assert ["measured", "seq"] in events
     assert api._measured["seq"] == {1: (0.001, [0, 1, 2])}
     assert "partial" in next(e[3] for e in events if e[0] == "result")
