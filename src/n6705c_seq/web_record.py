@@ -262,7 +262,7 @@ class RecordApi:
 
     @staticmethod
     def _record_detail(exc, path):
-        detail = str(exc)
+        detail = "; ".join([str(exc), *getattr(exc, "__notes__", [])])
         paths = [path] if path is not None else []
         if isinstance(exc, OSError):
             paths.extend(Path(value) for value in (exc.filename, exc.filename2) if value)

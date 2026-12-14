@@ -94,13 +94,17 @@ def main_session(monkeypatch):
 
     class RecordingSession:
         def __init__(self, transport):
-            self.idn = "Keysight,E36441A,serial,version"
+            self.answers = {"*IDN?": "Keysight,E36441A,serial,version", "OUTP? (@1)": "0"}
             self.writes = []
+            self.queries = []
             self.closed = False
 
         def query(self, cmd):
-            assert cmd == "*IDN?"
-            return self.idn
+            self.queries.append(cmd)
+            answer = self.answers[cmd]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
         def write(self, cmd):
             self.writes.append(cmd)
@@ -120,7 +124,7 @@ def main_session(monkeypatch):
 
 
 def test_main_wrong_model_does_not_write(main_session):
-    main_session.idn = "Keysight,N6705C,serial,version"
+    main_session.answers["*IDN?"] = "Keysight,N6705C,serial,version"
 
     assert hw.main(["--resource", "fake"]) == 2
     assert main_session.writes == []
@@ -147,4 +151,27 @@ def test_main_check_error_restores_and_closes(main_session, monkeypatch):
     assert main_session.writes[0] == "*RST"
     assert "ABOR (@1)" in main_session.writes
     assert "OUTP OFF,(@1)" in main_session.writes
+    assert "OUTP? (@1)" in main_session.queries
+    assert main_session.closed
+
+
+@pytest.mark.parametrize("answer", ["1", TimeoutError("no reply")])
+def test_main_unconfirmed_off_returns_nonzero(main_session, monkeypatch, capsys, answer):
+    main_session.answers["OUTP? (@1)"] = answer
+    monkeypatch.setitem(hw.CHECKS, 1, lambda *args: "PASS")
+
+    assert hw.main(["--resource", "fake", "--yes", "--only", "1"]) == 1
+    assert "NOT confirmed off" in capsys.readouterr().err
+
+
+def test_main_check_error_still_raises_and_warns(main_session, monkeypatch, capsys):
+    def failing_check(*args):
+        raise RuntimeError("check failed")
+
+    main_session.answers["OUTP? (@1)"] = "1"
+    monkeypatch.setitem(hw.CHECKS, 1, failing_check)
+
+    with pytest.raises(RuntimeError, match="check failed"):
+        hw.main(["--resource", "fake", "--yes", "--only", "1"])
+    assert "NOT confirmed off" in capsys.readouterr().err
     assert main_session.closed

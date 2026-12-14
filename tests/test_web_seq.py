@@ -268,10 +268,12 @@ def test_capture_overlay_and_capture_error(api, threads, monkeypatch):
 
     monkeypatch.setattr(web_seq, "run_plan", run)
     api._measured["seq"] = {2: (1, [4])}
-    assert api.seq_run(_raw(), ["x"], False, False, True) == {}
+    assert api.seq_run(_raw(), ["x"], False, True, True) == {}
     assert api._measured["seq"] == {}
     threads.pop().run()
     events = _legacy_events(api)
+    result = next(e for e in events if e[0] == "result")
+    assert result[1] == "warning" and i18n.tr("sequence_done") in result[3]  # hold_dc, but off
     assert ["measured", "seq"] in events
     assert api._measured["seq"] == {1: (0.001, [0, 1, 2])}
     assert "partial" in next(e[3] for e in events if e[0] == "result")
@@ -315,7 +317,7 @@ def test_unwritable_config_warns_but_run_starts(api, threads, monkeypatch):
 def test_e36441a_uses_own_runner_and_refuses_capture(api, threads, monkeypatch):
     calls = []
     monkeypatch.setattr(web_seq, "detect_model", lambda resource: "E36441A")
-    monkeypatch.setattr(web_seq, "run_resources", lambda resources, rows, hold_dc, on_cleanup, stop: calls.append((resources, hold_dc)))
+    monkeypatch.setattr(web_seq, "run_resources", lambda resources, rows, hold_dc, on_cleanup, stop, on_warning=None: calls.append((resources, hold_dc)))
     monkeypatch.setattr(web_seq, "connect_group", lambda *args: pytest.fail("N6705C path used"))
     for capture in (False, True):
         api.seq_run(_raw(), ["x"], False, True, capture)
@@ -325,6 +327,21 @@ def test_e36441a_uses_own_runner_and_refuses_capture(api, threads, monkeypatch):
                             i18n.tr("e36441a_no_capture" if capture else "sequence_hold_done")]]
         assert not (api._gate.state()[0] == "power")
     assert calls == [(["x"], True)]
+
+
+def test_e36441a_restore_warning_shown_then_done(api, threads, monkeypatch):
+    monkeypatch.setattr(web_seq, "detect_model", lambda resource: "E36441A")
+
+    def run(*args, **kwargs):
+        kwargs["on_warning"]("restore problem")
+
+    monkeypatch.setattr(web_seq, "run_resources", run)
+    assert api.seq_run(_raw(), ["x"], False, False, False) == {}
+    threads.pop().run()
+    assert _results(api) == [
+        ["result", "warning", i18n.tr("run_result"), "restore problem"],
+        ["result", "info", i18n.tr("run_result"), i18n.tr("sequence_done")],
+    ]
 
 
 def test_mixed_models_rejected_before_runners(api, threads, monkeypatch):
@@ -362,7 +379,7 @@ def test_all_off_routes_and_closes(api, threads, monkeypatch, model):
     monkeypatch.setattr(web_seq, "connect_group", connect)
     monkeypatch.setattr(web_seq, "outputs_off", lambda value: calls.append(("off", value)))
     monkeypatch.setattr(web_seq, "off_resources",
-                        lambda resources, *, timeout_ms: calls.append(("off_resources", resources, timeout_ms)))
+                        lambda resources, *, timeout_ms, on_warning=None: calls.append(("off_resources", resources, timeout_ms)))
     assert api.all_off([" x ", ""], False) == {}
     threads.pop().run()
     assert web_seq.OFF_TIMEOUT_MS == 3000
@@ -406,7 +423,7 @@ def test_all_off_mixed_models(api, threads, monkeypatch):
         calls.append(("connect", resources))
         return group
 
-    def off(resources, *, timeout_ms):
+    def off(resources, *, timeout_ms, on_warning=None):
         assert timeout_ms == web_seq.OFF_TIMEOUT_MS
         calls.append(("off_resources", resources))
 
@@ -455,7 +472,7 @@ def test_all_off_failure_continues_to_next_resource(api, threads, monkeypatch, b
         if stage == "off" and calls.count(("outputs_off", value)) == 1:
             raise RuntimeError("off failed")
 
-    def off_resources(resources, *, timeout_ms):
+    def off_resources(resources, *, timeout_ms, on_warning=None):
         assert resources == ["first"] and timeout_ms == web_seq.OFF_TIMEOUT_MS
         raise TimeoutError("off_resources timed out")
 

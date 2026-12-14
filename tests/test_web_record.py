@@ -29,6 +29,13 @@ def test_failure_code_maps_core_scpi_errors(code, expected):
     assert web_record._failure_code(exc, "fetch") is expected
 
 
+def test_record_detail_shows_notes():
+    exc = OSError("download failed")
+    exc.add_note("may still be on the instrument as internal:\\record_x.dlog")
+    detail = web_record.RecordApi._record_detail(exc, None)
+    assert "download failed" in detail and "internal:\\record_x.dlog" in detail
+
+
 def wait_for(predicate):
     deadline = time.monotonic() + 3
     while not predicate():
