@@ -88,7 +88,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - **通道號不連續**：雙寬 N6785A 佔兩插槽（CH1、CH3），`SYST:CHAN:COUN?` 是**模組數**。`probe()` 掃 CH1–4，用 `SYST:CHAN:MOD? (@n);:SYST:ERR?` 一次問完（缺號立即回 `-222`，不必等逾時）。
 - **`*IDN?` 型號欄位在 N6752A（F.1.1.0）是固定亂碼**：pyvisa `encoding` 設 latin-1 繞過。
 - **擷取實測波形**：`INIT:ACQ` 在 ARB 啟動**前**；`INIT:TRAN` 後立刻 `*TRG`，記錄完成**再** `OUTP OFF`；每通道 6000 點；模擬器只擷取到 0 V。**取樣設定會留在儀器上**，之後 `MEAS:VOLT?` 會跑滿整個視窗（60 s 波形約 72 s）：本程式在 N6705C 不送 `MEAS`，寫實機腳本要避開，逾時放棄會讓 USB 卡到要重插。
-- **維持高點 DC**（`--hold-dc`）：改 `RampArb`，結束後**不關輸出**（出錯或停止仍強制關）。
+- **維持高點 DC**（`--hold-dc`）：改 `RampArb`，結束後**不關輸出**（出錯或停止仍強制關；**擷取讀回失敗也關**，已讀到的通道保留，GUI 顯示警告，2026-12-14）。
 - **韌體差異（E.02.09）**：`TRIG:ARB:SOUR` 整台共用，帶通道清單會 `-108`（`_set_arb_source_imm` 先試帶、再試不帶）；序列長度查詢是 `ARB:SEQ:LENG?`；`OUTP:COUP:CHAN` 查詢與設定都不帶括號。
 - **GUI**：執行時才連線、跑完就關（VISA session 非執行緒安全）；執行中拒絕關窗；設定存 `~/.n6705c_seq_gui.json`。「全部關閉」逐台獨立、有盲關退路。Python／JS 原始碼不得有 CJK（測試守著，翻譯在 `i18n.py`）。內容超高時 `fitZoom` 以 CSS `zoom`（0.5–1）縮小，Windows WebView2 下未驗。
 - **發佈（Windows 11）**：推 `v*` tag 才建 Release（改 `pyproject.toml` version → `git tag vX.Y.Z && git push origin vX.Y.Z`），最新 `v0.2.0` pre-release。**USB 需另裝 Keysight IO Libraries 或 NI-VISA**，LAN 走內含 `pyvisa-py`。詳見 `HANDOFF_WINDOWS.md`。
@@ -114,6 +114,9 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
   - T9：本檔其餘過時敘述、README `--resume`、§13.5 同步清單加 `arb/sequence.py`、`HANDOFF_WINDOWS.md` 第 99、101 行的 `RECORD_ENABLED=False`。
 - 不做：連線逾時期間、單一 block 寫到一半的停止（pyvisa 卡 C 層，不能從別的執行緒關 session）。
 - 實機待驗：EMUL（擋 #65）、H-R（擋 T8）、H-S（2 步 sequence 無多餘預設步驟）、H-C、H-E（E36441A 全通道關）、H-G（兩台停止）、H8。
+
+**已知限制（2026-12-14 審查，不修）**
+- **沒有跨程序儀器互斥**：GUI＋CLI（或兩個實例）同時操作同一台時，一邊的 V／I 可能在另一邊 `OUTP ON` 前被覆寫（前提是 VISA 連線允許多個 session，未實機驗證；`transport.open_resource` 不要求獨占，GUI gate 只管自己的行程）。**同一台儀器一次只開一個控制程式。** 若日後加鎖：不可讓殘留鎖擋住「全部關閉」；前面板／BenchVue 仍不受保護。
 
 **2026-12-12 審查剩下未修（皆低）**
 - 兩台時第一台開輸出期間按停止，第二台仍收到 `OUTP ON` 才關（`execute._apply_levels`；與 §14「`OUTP ON` 前都檢查」不符，修法：逐台迴圈前檢查，不改 core `set_output`）。

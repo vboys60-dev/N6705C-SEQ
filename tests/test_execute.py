@@ -1149,3 +1149,16 @@ def test_unplanned_output_on_does_not_block_and_hold_dc_rerun_is_rejected(monkey
         run_plan(group, [row(1)])
     assert writes == []
     assert group.output_state([1, 2]) == {1: True, 2: True}
+
+
+def test_failed_capture_fetch_switches_off_even_with_hold_dc(monkeypatch):
+    group = demo(1)
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("fetch timed out")
+
+    monkeypatch.setattr(group.instruments[0].session, "query_binary", timeout)
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert "fetch timed out" in capture["error"]
+    assert group.output_state([1]) == {1: False}

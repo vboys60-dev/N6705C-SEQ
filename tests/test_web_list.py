@@ -245,7 +245,8 @@ def test_worker_functions_capture_errors_and_release(api, monkeypatch, failure):
     if failure:
         assert any(e[1] == "error" for e in results)
     else:
-        assert results[0][1] == "info"
+        assert results[0][1] == "warning"
+        assert i18n.tr("list_done") in results[0][-1]  # hold_last, but switched off
         assert "capture failed" in results[0][-1]
         assert api._measured["list"] == {1: (0.01, [0, 1])}
         assert ["measured", "list"] in events

@@ -515,8 +515,8 @@ def _arm_capture(group: InstrumentGroup, functions, window: float) -> float:
 def _fetch(group: InstrumentGroup, functions, tint: float, out: dict) -> None:
     """Measured voltage per global channel as ``(sample interval, volts)``.
 
-    A failed fetch is recorded under ``"error"``, not raised: the capture is a
-    check on the run, and must not decide whether the outputs stay on.
+    A failed fetch is recorded under ``"error"``, not raised, so the channels
+    already read are kept; the caller then switches the outputs off.
     """
     for fn in functions:
         instrument, local = group.instrument_for(fn.channel)
@@ -540,7 +540,8 @@ def run_plan(
     stop: threading.Event | None = None,
 ) -> GroupArbRunner:
     """Run the table. With ``wait`` the outputs are switched off again at the end,
-    unless ``hold_dc``: then each rail stops at its high level and stays on.
+    unless ``hold_dc``: then each rail stops at its high level and stays on
+    (not after a failed capture fetch, which switches everything off).
 
     Pass a dict as ``capture`` to record every channel with the digitizer; it is
     filled with ``{channel: (sample interval, volts)}`` (plus ``"error"`` if a fetch
@@ -570,6 +571,7 @@ def run_functions(
 ) -> GroupArbRunner:
     """Run the functions and return the runner; ``runner.stopped`` tells whether a stop request ended the run (outputs switched off). Setting ``stop`` ends the wait early and always switches off. With ``wait`` the outputs are switched off at the end,
     unless ``keep_on``: then each rail stays on at its waveform's final level.
+    A failed capture fetch switches them off even with ``keep_on``.
 
     Pass a dict as ``capture`` to record every channel with the digitizer; it is
     filled with ``{channel: (sample interval, volts)}`` (plus ``"error"`` if a fetch
@@ -639,7 +641,8 @@ def run_functions(
             if capture is not None and not stop.is_set():
                 _fetch(group, functions, tint, capture)
             runner.stopped = stop.is_set()  # decided once: a stop that arrives later leaves the outputs as they are
-            if not keep_on or runner.stopped:  # a stop always switches off
+            fetch_failed = capture is not None and "error" in capture
+            if not keep_on or runner.stopped or fetch_failed:  # a stop or a dead link always switches off
                 if on_cleanup is not None:
                     on_cleanup()
                 outputs_off(group)

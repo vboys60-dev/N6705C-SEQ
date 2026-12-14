@@ -166,14 +166,15 @@ class ListApi:
                                           ["result", "warning", tr("run_result"), text]))
             finally:
                 self._finishing(token)
+            failed = bool(cap) and "error" in cap  # run_functions switched off, hold_last or not
             text = (tr("sequence_stopped") if runner.stopped
-                    else tr("list_hold_done") if plan.hold_last else tr("list_done"))
-            if cap and "error" in cap:
+                    else tr("list_hold_done") if plan.hold_last and not failed else tr("list_done"))
+            if failed:
                 text += tr("capture_error", error=cap.pop("error"))
             if cap:
                 self._measured["list"] = cap
                 self._emit(["measured", "list"])
-            self._emit(["result", "info", tr("run_result"), text])
+            self._emit(["result", "warning" if failed else "info", tr("run_result"), text])
         except execute.PlanStopped:
             self._emit(["result", "info", tr("run_result"), tr("sequence_stopped")])
         except Exception as exc:
