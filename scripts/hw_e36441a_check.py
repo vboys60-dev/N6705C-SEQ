@@ -212,6 +212,15 @@ def restore(session, ch):
         print(f"restore: error queue: {[str(e) for e in errors] or 'empty'}")
     except Exception as exc:
         print(f"restore: could not read error queue: {exc}")
+    try:
+        state = session.query(f"OUTP? {c}").strip().strip('"').upper()
+    except Exception as exc:
+        state = f"unreadable ({exc})"
+    if state in ("0", "OFF"):
+        print(f"restore: CH{ch} output confirmed off")
+        return True
+    print(f"WARNING: CH{ch} output NOT confirmed off (OUTP? {state}); check the instrument now", file=sys.stderr)
+    return False
 
 
 def write_csv(path, header, rows):
@@ -249,6 +258,7 @@ def main(argv=None):
     session = Session(transport)
     ch, out, results = args.channel, {}, {}
     touched = False
+    off = True
     try:
         idn = session.query("*IDN?")
         print(f"IDN: {idn}")
@@ -268,14 +278,14 @@ def main(argv=None):
     finally:
         try:
             if touched:
-                restore(session, ch)
+                off = restore(session, ch)
         finally:
             session.close()
     if args.csv:
         write_csv(args.csv, ["check", "time_s", "voltage_V"],
                   ((k, t, v) for k, s in out.items() for t, v in s))
     print("summary: " + ", ".join(f"check {n}={r}" for n, r in results.items()))
-    return 1 if "FAIL" in results.values() else 0
+    return 1 if "FAIL" in results.values() or not off else 0
 
 
 if __name__ == "__main__":

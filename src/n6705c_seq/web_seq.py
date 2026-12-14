@@ -214,7 +214,8 @@ class SeqApi:
                 self._finishing(token)
                 try:
                     if detect_model(r, timeout_ms=OFF_TIMEOUT_MS) == "E36441A":
-                        off_resources([r], timeout_ms=OFF_TIMEOUT_MS)
+                        off_resources([r], timeout_ms=OFF_TIMEOUT_MS,
+                                      on_warning=lambda text: self._seq_result("warning", f"{number}: {r}: {text}"))
                     else:
                         group = connect_group([r], timeout_ms=OFF_TIMEOUT_MS)
                         try:
@@ -251,7 +252,8 @@ class SeqApi:
                             return
                         try:
                             run_resources(resources, rows, hold_dc=hold_dc, stop=self._stop,
-                                          on_cleanup=lambda: self._finishing(token))
+                                          on_cleanup=lambda: self._finishing(token),
+                                          on_warning=lambda text: self._seq_result("warning", text))
                         finally:
                             self._finishing(token)
                         self._seq_result("info", self._done_text(hold_dc, self._stop.is_set()))

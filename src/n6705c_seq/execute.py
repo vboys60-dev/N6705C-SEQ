@@ -158,7 +158,7 @@ def outputs_off(group: InstrumentGroup) -> None:
         try:
             expected = inst.populated_channels
             state = inst.output_state(expected)
-            # output_state zips query and channel lists, so a short reply is a short dict
+            # output_state raises on a short reply; the key check stays as a guard
             if state.keys() != set(expected):
                 problems.append(f"frame {index} answered for {sorted(state)}, expected {expected}")
             elif any(state.values()):
