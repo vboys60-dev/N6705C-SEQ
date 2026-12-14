@@ -40,3 +40,11 @@ def test_all_outputs_off_continues_after_write_failure(monkeypatch, failed_comma
         "ABOR:ELOG (@1,2,3)",
         "OUTP OFF,(@1,2,3)",
     ]
+
+
+@pytest.mark.parametrize("method", ["output_state", "measure_voltage", "measure_current",
+                                    "operation_status", "questionable_status"])
+def test_short_per_channel_reply_raises(method):
+    instrument = N6705C.from_transport(FakeN6705C())
+    with pytest.raises(ValueError, match="2 values for 3 channels"):
+        getattr(instrument, method)([1, 2, 4])

@@ -11,6 +11,7 @@ The caller sends *TRG once per instrument.
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -24,6 +25,8 @@ from n6705c.core.transport import VisaTransport
 from .execute import (OutputsNotConfirmedOff, PlanRejected, _check_stop, check_unique_identities,
                       check_unique_resources, close_all, fire_together, run_callback)
 from .plan import SeqRow
+
+log = logging.getLogger(__name__)
 
 #: Wait for the output to reach the low level before the list is armed.
 SETTLE_SECONDS = 1.0  # ponytail: fixed wait, poll MEAS:VOLT? if a slow load needs it
@@ -188,6 +191,7 @@ def check_settings(query, channels: list[int], *, check_errors=None) -> None:
 
 def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = False,
              on_cleanup: Callable[[], None] | None = None,
+             on_warning: Callable[[str], None] | None = None,
              stop: threading.Event | None = None) -> None:
     """Run the table on E36441A frames (4 channels each, in frame order).
 
@@ -252,30 +256,38 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
     except BaseException as exc:
         run_callback(on_cleanup, exc)
         try:
-            _restore(touched, sessions)
+            errors = _restore(touched, sessions)
         except OutputsNotConfirmedOff as off:
             raise OutputsNotConfirmedOff(f"{exc}; also {off}") from exc
+        _report(errors, on_warning, exc)
         raise
     if not hold_dc or stop.is_set():
         failed = run_callback(on_cleanup)
         try:
-            _restore(touched, sessions)
+            errors = _restore(touched, sessions)
         except BaseException as off:
             if failed is not None:
                 off.add_note(f"cleanup callback failed ({failed!r})")
             raise
+        _report(errors, on_warning, failed)
         if failed is not None:
             raise failed
 
 
-def _restore(touched: list[tuple[Session, int]], sessions: list[Session]) -> None:
+def _restore(touched: list[tuple[Session, int]], sessions: list[Session]) -> list[str]:
     indices = {id(session): i for i, session in enumerate(sessions, 1)}
+    errors = []
     for session, ch in touched:
         for cmd in restore_commands(ch):
             try:
                 session.write(cmd)
-            except Exception:  # noqa: BLE001 - keep switching the rest off
-                pass
+            except Exception as exc:  # noqa: BLE001 - keep switching the rest off
+                errors.append(f"frame {indices[id(session)]} CH{ch}: {cmd} failed ({exc})")
+    for session in {id(s): s for s, _ in touched}.values():
+        try:
+            session.check_errors("E36441A restore")
+        except Exception as exc:  # noqa: BLE001 - readback must still confirm outputs off
+            errors.append(f"frame {indices[id(session)]}: {exc}")
     problems = []
     for session, ch in touched:
         label = f"frame {indices[id(session)]} CH{ch}"
@@ -286,7 +298,21 @@ def _restore(touched: list[tuple[Session, int]], sessions: list[Session]) -> Non
         except Exception as exc:  # noqa: BLE001 - an unreadable output is not confirmed off
             problems.append(f"{label} unreadable ({exc})")
     if problems:
-        raise OutputsNotConfirmedOff("could not confirm outputs off: " + "; ".join(problems))
+        raise OutputsNotConfirmedOff("could not confirm outputs off: " + "; ".join(problems + errors))
+    return errors
+
+
+def _report(errors, on_warning, primary=None):
+    """Outputs are confirmed off: restore errors are warnings, never a failure."""
+    if not errors:
+        return
+    text = "outputs confirmed off, but restore reported: " + "; ".join(errors)
+    if on_warning is None:
+        log.warning("%s", text)
+    elif primary is None:
+        on_warning(text)
+    else:
+        run_callback(lambda: on_warning(text), primary)
 
 
 def kind_of(models: list[str]) -> str:
@@ -313,13 +339,14 @@ def _sessions(resources: list[str], backend: str, timeout_ms: int):
 def run_resources(resources: list[str], rows: list[SeqRow], *, hold_dc: bool = False,
                   backend: str = "auto", timeout_ms: int = 10_000,
                   on_cleanup: Callable[[], None] | None = None,
+                  on_warning: Callable[[str], None] | None = None,
                   stop: threading.Event | None = None) -> None:
     """Open each resource as an E36441A frame, run the table, close."""
     check_unique_resources(resources)
     transports = _sessions(resources, backend, timeout_ms)
     try:
         run_rows([Session(t) for t in transports], rows, hold_dc=hold_dc,
-                 on_cleanup=on_cleanup, stop=stop)
+                 on_cleanup=on_cleanup, on_warning=on_warning, stop=stop)
     except BaseException as exc:
         run_callback(on_cleanup, exc)
         close_all(transports, exc)
@@ -330,12 +357,13 @@ def run_resources(resources: list[str], rows: list[SeqRow], *, hold_dc: bool = F
         raise failed
 
 
-def off_resources(resources: list[str], *, backend: str = "auto", timeout_ms: int = 10_000) -> None:
+def off_resources(resources: list[str], *, backend: str = "auto", timeout_ms: int = 10_000,
+                  on_warning: Callable[[str], None] | None = None) -> None:
     """All four outputs of every frame off, then read ``OUTP?`` back."""
     transports = _sessions(resources, backend, timeout_ms)
     try:
         sessions = [Session(t) for t in transports]
-        _restore([(s, ch) for s in sessions for ch in range(1, 5)], sessions)
+        _report(_restore([(s, ch) for s in sessions for ch in range(1, 5)], sessions), on_warning)
     except BaseException as exc:
         close_all(transports, exc)
         raise

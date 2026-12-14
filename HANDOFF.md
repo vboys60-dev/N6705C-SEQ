@@ -216,6 +216,7 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 ```
 
 自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`arb/multi.py`、`arb/runner.py`。
+`instrument.py`：OUTP?／MEAS:VOLT?／MEAS:CURR?／STAT:OPER:COND?／STAT:QUES:COND? 回覆數量不符改 raise ValueError（`_per_channel`，fix/review-followups）。
 
 ## 14. 審查與修復（PR #31–#64）
 
