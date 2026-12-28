@@ -642,6 +642,7 @@
       errBadParent: '無法與外殼建立連線，開檔與存檔已停用',
       openPushBusy: '目前有工作正在進行，未載入推送檔案；請完成後再試一次',
       saveFailedPrefix: '儲存失敗：',
+      exportFailedPrefix: '匯出失敗：',
       msgExportDataChanged: '\u532f\u51fa\u671f\u9593\u8a2d\u5b9a\u6216\u8cc7\u6599\u6709\u8b8a\u52d5\uff0c\u6216\u7d71\u8a08\u53d6\u5f97\u5931\u6557\uff0c\u8acb\u518d\u8a66\u4e00\u6b21', // zh, escaped: source stays ASCII
       compareFileBtn: '載入比對檔案',
       compareClearBtn: '移除比對檔',
@@ -763,6 +764,7 @@
       errBadParent: 'Cannot reach the host shell; open and save are disabled',
       openPushBusy: 'An operation is in progress. The pushed file was not loaded; please try again when it finishes.',
       saveFailedPrefix: 'Save failed: ',
+      exportFailedPrefix: 'Export failed: ',
       msgExportDataChanged: 'Settings or data changed during export, or statistics failed to load; please try again',
       compareFileBtn: 'Load Comparison File',
       compareClearBtn: 'Remove Comparison',
@@ -1132,6 +1134,7 @@
       }).catch(err=>{
         if(ticket.mine()) rawPending.delete(pk);
         console.error('buckets 取得失敗：', err);
+        if(ticket.fresh()) return err; // export awaits this and aborts
       }));
     }
     return trace._lastBuckets || [];
@@ -1195,6 +1198,7 @@
     }).catch(err=>{
       if(ticket.mine()) rawPending.delete(handle);
       console.error('raw 樣本取得失敗：', err);
+      if(ticket.fresh()) return err; // export awaits this and aborts
     }));
     return false;
   }
@@ -1306,7 +1310,8 @@
       state.traces.filter(t=>t.visible).forEach(t=>computeViewBuckets(t, N_BUCKETS));
       const pending = Array.from(rawPending.values());
       if(pending.length===0) break;
-      await Promise.all(pending);
+      const failed = (await Promise.all(pending)).find(Boolean);
+      if(failed) throw failed;
     }
   }
 
@@ -1493,8 +1498,9 @@
   function exportBaseName(){
     const base = (state.fileName||'dlog').replace(/\.dlog$/i,'');
     const cn = (state.caseName||'').trim();
-    if(!cn) return base;
-    return cn.replace(/[\\/:*?"<>|]/g,'_') + '_' + base;
+    const name = (cn ? cn+'_' : '') + base;
+    // By code points: never splits a surrogate pair; suffixes still fit the backend's 200-char limit.
+    return Array.from(name.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,'_')).slice(0,120).join('');
   }
 
   // ---------------------------------------------------------------
@@ -2408,18 +2414,18 @@
 
   document.getElementById('exportImageBtn').addEventListener('click', async ()=>{
     if(!state.loaded) return;
-    // 先把「目前視野 + M1/M2 + 全部 marker」需要的資料一次備妥，之後的渲染流程
-    // 維持同步、與現行版本逐像素一致（渲染程式碼本身完全沒改）
-    if(!(await ensureExportData())) return;
-    const mode = document.getElementById('imageThemeSelect').value;
-    const off = renderExportCanvasFull(mode); // 曲線圖 + 統計值區域，Marker Table 開啟時一併附加
-    off.toBlob(async blob=>{
-      if(!blob){ flashMessage(T('msgImageExportFailed')); return; }
+    try{
+      // 先把「目前視野 + M1/M2 + 全部 marker」需要的資料一次備妥，之後的渲染流程
+      // 維持同步、與現行版本逐像素一致（渲染程式碼本身完全沒改）
+      if(!(await ensureExportData())) return;
+      const mode = document.getElementById('imageThemeSelect').value;
+      const off = renderExportCanvasFull(mode); // 曲線圖 + 統計值區域，Marker Table 開啟時一併附加
+      // A zero-sized or over-limit canvas yields no blob (toDataURL would give "data:,").
+      const blob = await new Promise(resolve=>off.toBlob(resolve, 'image/png'));
+      if(!blob || !blob.size){ flashMessage(T('msgImageExportFailed')); return; }
       const tag = mode==='light' ? '_print' : (mode==='negative' ? '_negative' : '');
-      try{
-        if(await saveBlob('png', exportBaseName()+tag+'.png', blob)) flashMessage(T('msgImageExported'));
-      }catch(err){ flashMessage(T('saveFailedPrefix')+err.message, 6000); }
-    }, 'image/png');
+      if(await saveBlob('png', exportBaseName()+tag+'.png', blob)) flashMessage(T('msgImageExported'));
+    }catch(err){ flashMessage(T('exportFailedPrefix')+err.message, 6000); }
   });
 
   // ---------------------------------------------------------------
@@ -2522,16 +2528,17 @@
 
   document.getElementById('exportReportBtn').addEventListener('click', async ()=>{
     if(!state.loaded) return;
-    if(!(await ensureExportData())) return;
-    const mode = document.getElementById('imageThemeSelect').value;
-    const theme = EXPORT_THEMES[mode] || EXPORT_THEMES.normal;
-    const off = renderChartForExport(mode);
-    const imgDataUrl = off.toDataURL('image/png');
-    const html = buildReportHtml(imgDataUrl, T(theme.labelKey), mode==='negative' ? invertHex : printColor);
-    const blob = new Blob([html], { type:'text/html;charset=utf-8;' });
     try{
+      if(!(await ensureExportData())) return;
+      const mode = document.getElementById('imageThemeSelect').value;
+      const theme = EXPORT_THEMES[mode] || EXPORT_THEMES.normal;
+      const off = renderChartForExport(mode);
+      const imgDataUrl = off.toDataURL('image/png');
+      if(imgDataUrl==='data:,'){ flashMessage(T('msgImageExportFailed')); return; }
+      const html = buildReportHtml(imgDataUrl, T(theme.labelKey), mode==='negative' ? invertHex : printColor);
+      const blob = new Blob([html], { type:'text/html;charset=utf-8;' });
       if(await saveBlob('html', exportBaseName()+'_report.html', blob)) flashMessage(T('msgReportExported'));
-    }catch(err){ flashMessage(T('saveFailedPrefix')+err.message, 6000); }
+    }catch(err){ flashMessage(T('exportFailedPrefix')+err.message, 6000); }
   });
 
   // 滑鼠停留在左／右軸邊界時，游標改為上下拖曳樣式，提示可拖曳調整 Ref
@@ -3148,25 +3155,25 @@
   });
 
   document.getElementById('exportJsonBtn').addEventListener('click', async ()=>{
-    if(!(await ensureExportData())) return; // all marker values ready first, or no NaN-filled export
-    const payload = {
-      source_file: state.fileName,
-      tint: state.tint,
-      n_records: state.nRecords,
-      offset_mode: state.offsetMode,
-      offset_max_limit: state.offsetMaxLimit,
-      markers: state.markers.map(m=>{
-        const mv = markerValues(m);
-        return {
-          id:m.id, time_s:m.time, channel:(m.src==='c'?'MEM-CH':'CH')+m.ch, src:(m.src||'p'), type:m.kind,
-          voltage:mv.voltage, current:mv.current, power:mv.power, note:m.note
-        };
-      })
-    };
-    const blob = new Blob([JSON.stringify(payload,null,2)], {type:'application/json'});
     try{
+      if(!(await ensureExportData())) return; // all marker values ready first, or no NaN-filled export
+      const payload = {
+        source_file: state.fileName,
+        tint: state.tint,
+        n_records: state.nRecords,
+        offset_mode: state.offsetMode,
+        offset_max_limit: state.offsetMaxLimit,
+        markers: state.markers.map(m=>{
+          const mv = markerValues(m);
+          return {
+            id:m.id, time_s:m.time, channel:(m.src==='c'?'MEM-CH':'CH')+m.ch, src:(m.src||'p'), type:m.kind,
+            voltage:mv.voltage, current:mv.current, power:mv.power, note:m.note
+          };
+        })
+      };
+      const blob = new Blob([JSON.stringify(payload,null,2)], {type:'application/json'});
       await saveBlob('markers', exportBaseName()+'.markers.json', blob);
-    }catch(err){ flashMessage(T('saveFailedPrefix')+err.message, 6000); }
+    }catch(err){ flashMessage(T('exportFailedPrefix')+err.message, 6000); }
   });
 
   // ---------------------------------------------------------------
