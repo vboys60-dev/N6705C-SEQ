@@ -1,4 +1,5 @@
 import math
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -315,3 +316,115 @@ def test_initial_dc_write_uses_start_without_changing_right_endpoint_samples():
     group = InstrumentGroup.demo(frames=1, slots=DEMO_SLOTS)
     run_functions(group, to_functions(plan, c))
     assert "VOLT 2,(@1)" in group.instruments[0].session._transport.command_log
+
+
+def trapezoid(offset, amplitude, start=0.1, up=0.1, high=0.1, down=0.0, end=0.0):
+    return Segment("trapezoid", dict(offset=offset, amplitude=amplitude, start_time=start, up_time=up,
+                                     high_time=high, down_time=down, end_time=end))
+
+
+@pytest.mark.parametrize("offset,amplitude,expected", [(0.0, 5.0, 5.0), (12.0, -9.0, 3.0)])
+def test_trapezoid_without_fall_ends_high(offset, amplitude, expected):
+    seg = trapezoid(offset, amplitude)
+    assert value(seg, base_duration(seg)) == expected
+    c = compile_plan(ListPlan([ChannelList(1, segments=[seg])], dwell=DWELL))
+    assert not c.errors
+    assert c.levels[1][-1] == expected
+
+
+@pytest.mark.parametrize("down,end,expected", [(0.1, 0.0, 1.0), (0.0, 0.1, 1.0)])
+def test_trapezoid_with_fall_or_tail_ends_low(down, end, expected):
+    seg = trapezoid(1.0, 2.0, down=down, end=end)
+    assert value(seg, base_duration(seg)) == expected
+
+
+def test_trapezoid_with_only_start_time_stays_low():
+    seg = trapezoid(1.0, 2.0, up=0.0, high=0.0)
+    assert value(seg, base_duration(seg) + 1) == 1.0
+
+
+@pytest.mark.parametrize("amplitude", [3.3, -3.3])
+@pytest.mark.parametrize("down", [0.1, 0.3, 0.7])
+def test_trapezoid_interpolation_never_overshoots(amplitude, down):
+    seg = trapezoid(0.0, amplitude, down=down)
+    total = base_duration(seg)
+    low, high = sorted((0.0, amplitude))
+    times = [total * i / 1000 for i in range(1001)] + [math.nextafter(total, 0), total]
+    assert all(low <= value(seg, u) <= high for u in times)
+
+
+def test_step_without_end_time_reaches_end_at_delay():
+    seg = Segment("step", dict(start=1.0, end=3.0, delay=0.1, end_time=0.0))
+    assert value(seg, 0) == 1.0
+    assert value(seg, 0.1) == 3.0
+    c = compile_plan(ListPlan([ChannelList(1, segments=[seg])], dwell=DWELL))
+    assert not c.errors
+    assert c.levels[1][-1] == 3.0
+
+
+@pytest.mark.parametrize("points", [1, 3, 7, 10])
+def test_step_without_end_time_ends_every_repeat_high(points):
+    seg = Segment("step", dict(start=1.0, end=3.0, delay=DWELL * points, end_time=0.0), repeat=20)
+    c = compile_plan(ListPlan([ChannelList(1, segments=[seg])], dwell=DWELL))
+    assert not c.errors
+    assert c.levels[1] == ([1.0] * (points - 1) + [3.0]) * 20
+
+
+def test_manual_dwell_at_hardware_maximum_is_accepted():
+    plan = ListPlan([ChannelList(1, segments=[ramp(3.0)])], dwell=CDWELL_DWELL_MAX)
+    c = compile_plan(plan)
+    assert not c.errors
+    assert CDWELL_DWELL_MAX - CDWELL_DWELL_GRANULARITY < c.dwell <= CDWELL_DWELL_MAX
+    assert to_functions(plan, c)[0].spec.waveform.dwell == c.dwell
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.001])
+def test_auto_dwell_budgets_for_one_point_minimum_of_short_segments(delay):
+    long = ramp(CDWELL_MAX_POINTS * 150 * CDWELL_DWELL_GRANULARITY - 0.005)
+    plan = ListPlan([ChannelList(1, delay=delay, segments=[long] + [ramp(DWELL / 1000)] * 20),
+                     ChannelList(5, segments=[ramp()])])
+    c = compile_plan(plan)
+    assert not c.errors
+    assert c.n_points <= CDWELL_MAX_POINTS
+    assert c.dwell == auto_dwell(plan)
+
+
+def test_auto_dwell_with_more_segments_than_points_returns_error():
+    plan = ListPlan([ChannelList(1, segments=[ramp(DWELL / 1000)] * (CDWELL_MAX_POINTS + 1))])
+    c = compile_plan(plan)
+    assert any("exceed 65,535" in error for error in c.errors)
+
+
+def test_trapezoid_fall_endpoint_has_no_negative_float_residue():
+    # 3.3 * 0.01 / 0.01 rounds above 3.3, so subtracting from the top went below zero.
+    seg = trapezoid(0.0, 3.3, start=0.0, up=0.0, high=0.0, down=0.01)
+    assert value(seg, 0.01) == 0.0
+
+
+@pytest.mark.parametrize("longest,shorts", [(19630.0, 100), (19659.95, 0)])
+def test_auto_dwell_finds_solution_at_largest_dwell_step(longest, shorts):
+    plan = ListPlan([ChannelList(1, segments=[ramp(longest)] + [ramp(1e-4)] * shorts)])
+    c = compile_plan(plan)
+    assert not c.errors
+    assert c.n_points <= CDWELL_MAX_POINTS
+    assert c.dwell <= CDWELL_DWELL_MAX
+
+
+# 1.0 s cannot fit: the other segments leave it one point, needing dwell above the maximum.
+@pytest.mark.parametrize("longest,solvable", [(0.001, True), (0.2, True), (1.0, False)])
+def test_auto_dwell_converges_quickly_with_as_many_segments_as_points(longest, solvable):
+    plan = ListPlan([ChannelList(1, segments=[ramp(longest)] + [ramp(1e-9)] * (CDWELL_MAX_POINTS - 1))])
+    started = time.perf_counter()
+    c = compile_plan(plan)
+    assert time.perf_counter() - started < 2
+    if solvable:
+        assert not c.errors
+        assert c.n_points <= CDWELL_MAX_POINTS
+    else:
+        assert any("dwell must be in" in error for error in c.errors)
+
+
+@pytest.mark.parametrize("dwell", [CDWELL_DWELL_MAX + 1e-6, math.nextafter(CDWELL_DWELL_MAX, 1)])
+def test_manual_dwell_above_hardware_maximum_is_rejected(dwell):
+    c = compile_plan(ListPlan([ChannelList(1, segments=[ramp(3.0)])], dwell=dwell))
+    assert c.errors
