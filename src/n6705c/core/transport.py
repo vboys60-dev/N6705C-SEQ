@@ -18,6 +18,10 @@ class TransportError(RuntimeError):
     """Communication failure below the SCPI layer."""
 
 
+class _BlockHeaderError(TransportError, ValueError):
+    """Malformed definite-length block on the wire."""
+
+
 @runtime_checkable
 class Transport(Protocol):
     """Minimal instrument I/O surface."""
@@ -114,13 +118,17 @@ def _native_backend_safe(timeout_s: float = 8.0) -> bool:
             if parent_conn.poll(max(0.0, deadline - time.monotonic())):
                 ok = parent_conn.recv()
             proc.join(max(0.0, deadline - time.monotonic()))
-            if proc.is_alive():
-                proc.terminate()
-                proc.join()
         except Exception:
             ok = False
         finally:
+            child_conn.close()
             parent_conn.close()
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(1)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(2)
         _native_backend_safe_cache = ok
     return _native_backend_safe_cache
 
@@ -263,9 +271,45 @@ class VisaTransport:
     def query_binary(self, command: str) -> bytes:
         try:
             self._inst.write(command)
+            if _is_socket_resource(self._resource_name):
+                return self._read_socket_response()
             return bytes(self._inst.read_raw())
+        except _BlockHeaderError:
+            raise
         except Exception as exc:
             raise TransportError(f"binary query failed for {command!r}: {exc}") from exc
+
+    def _read_socket_response(self) -> bytes:
+        """Read ``#<D><LLL><payload>[,...]\\n`` by byte count.
+
+        A raw socket has no END indicator, so ``read_raw()`` would stop at any
+        0x0A inside the binary payload.
+        """
+        def read(count: int) -> bytes:
+            return self._inst.read_bytes(count, break_on_termchar=False)
+
+        data = bytearray(read(1))
+        if data != b"#":
+            if data != b"\n":  # a lone terminator is already a complete response
+                data += self._inst.read_raw()
+            return bytes(data)
+        while True:
+            digit = read(1)
+            if digit not in b"123456789":
+                raise _BlockHeaderError(f"bad block length-of-length digit {digit!r}")
+            length = read(int(digit))
+            if not length.isdigit():
+                raise _BlockHeaderError(f"non-numeric block length {length!r}")
+            data += digit + length + read(int(length))
+            separator = read(1)
+            if separator == b"\r":
+                separator += read(1)
+            data += separator
+            if separator in (b"\n", b"\r\n"):
+                return bytes(data)
+            if separator != b"," or read(1) != b"#":
+                raise _BlockHeaderError(f"bad block separator after {separator!r}")
+            data += b"#"
 
     def close(self) -> None:
         # Close only our own session: the pyvisa ResourceManager is shared per VISA
