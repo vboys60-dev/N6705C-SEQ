@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -175,6 +177,17 @@ class DlogConfig:
     def validate(self) -> None:
         if not self.channels:
             raise ValueError("no channels selected for logging")
+        if any(not math.isfinite(channel) for channel in self.channels):
+            raise ValueError("channels must be finite")
+        if len(set(self.channels)) != len(self.channels):
+            raise ValueError("duplicate channels selected for logging")
+        for name in (
+            "period", "duration", "offset_percent", "trigger_level",
+            "voltage_range", "current_range",
+        ):
+            value = getattr(self, name)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
         if not (self.measure_voltage or self.measure_current):
             raise ValueError("enable voltage, current, or both")
         if self.normalised_source not in VALID_DLOG_SOURCES:
@@ -409,11 +422,25 @@ class DlogSession:
         The response is one definite-length block; a multi-hour log can be
         large, so the caller decides where it lands.
         """
-        raw = self.instrument.session.query_binary(f"MMEM:DATA? {quote_string(remote_path)}")
+        session = self.instrument.session
+        command = f"MMEM:DATA? {quote_string(remote_path)}"
+        raw = session.query_binary(command)
+        session.check_errors(command)
         payload, _ = parse_definite_block(raw)
         destination = Path(local_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(payload)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=destination.parent, prefix=f".{destination.name}.",
+                suffix=".tmp", delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                output.write(payload)
+            os.replace(temporary, destination)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return destination
 
     def delete_on_instrument(self, *remote_paths: str) -> None:
