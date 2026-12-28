@@ -241,16 +241,21 @@ def _check_outputs_off(group: InstrumentGroup, functions) -> None:
             ) from exc
 
 
+#: SMU models hardware-verified to answer EMUL? (FUNC? still runs on every SMU).
+_EMUL_VERIFIED_MODELS = frozenset({"N6781A"})
+
+
 def _check_smu_mode(group: InstrumentGroup, functions) -> None:
     """SMUs must already be in voltage-priority power-supply mode."""
     for fn in functions:
         instrument, local = group.instrument_for(fn.channel)
-        if not instrument.capabilities[local].supports_priority:
+        capability = instrument.capabilities[local]
+        if not capability.supports_priority:
             continue
-        for header, allowed, remedy in (
-            ("FUNC", ("VOLT",), "select voltage priority (FUNC VOLT)"),
-            ("EMUL", ("PS4Q", "PS2Q", "PS1Q"), "select power-supply emulation (EMUL PS4Q/PS2Q/PS1Q)"),
-        ):
+        checks = [("FUNC", ("VOLT",), "select voltage priority (FUNC VOLT)")]
+        if capability.model.strip().upper() in _EMUL_VERIFIED_MODELS:
+            checks.append(("EMUL", ("PS4Q", "PS2Q", "PS1Q"), "select power-supply emulation (EMUL PS4Q/PS2Q/PS1Q)"))
+        for header, allowed, remedy in checks:
             command = f"{header}? {format_channel_list(local)}"
             try:
                 answer = instrument.session.query(command).strip().strip('"').upper()

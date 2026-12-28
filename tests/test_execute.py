@@ -1115,6 +1115,21 @@ def test_smu_power_supply_modes_and_non_smu_query_boundary(monkeypatch, emulatio
     assert "EMUL? (@2)" not in transport.command_log
 
 
+@pytest.mark.parametrize("model", ["N6782A", "N6784A", "N6785A", "N6786A"])
+def test_smu_emul_skipped_for_unverified_smu_models_while_func_still_checked(model):
+    from n6705c_seq import execute
+
+    group = InstrumentGroup.demo(frames=1, slots=(model,))
+    transport = group.instruments[0].session._transport
+    run_plan(group, [row(1)])
+    assert "FUNC? (@1)" in transport.command_log
+    assert "EMUL? (@1)" not in transport.command_log
+
+    transport.channels[1].source_priority = "CURR"
+    with pytest.raises(execute.PlanRejected, match="CH1.*FUNC"):
+        run_plan(group, [row(1)])
+
+
 @pytest.mark.parametrize("reply", ["1", "ON", "", "garbage", "0,0", TimeoutError("unreadable")])
 def test_output_not_confirmed_off_rejected_on_all_frames(monkeypatch, reply):
     from n6705c_seq import execute
