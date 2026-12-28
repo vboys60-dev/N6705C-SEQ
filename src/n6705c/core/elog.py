@@ -122,11 +122,20 @@ class ElogConfig:
         """Reject what the instrument would reject, with a usable reason."""
         if not self.channels:
             raise ValueError("no channels selected for logging")
+        if len(set(self.channels)) != len(self.channels):
+            raise ValueError("duplicate channels selected for logging")
         if self.selection.is_empty:
             raise ValueError(
                 "no quantities selected: tick at least one of voltage/current "
                 "average, minimum or maximum"
             )
+        for name, value in (
+            ("period", self.period),
+            ("voltage_range", self.voltage_range),
+            ("current_range", self.current_range),
+        ):
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
         source = self.trigger_source.strip().upper()
         if source not in VALID_TRIGGER_SOURCES:
             raise ValueError(
@@ -154,6 +163,7 @@ class ElogConfig:
             raise ValueError(
                 f"period {self.period} s exceeds the maximum {ELOG_MAX_PERIOD} s"
             )
+        self.trigger_source = source
 
     @property
     def minimum_period(self) -> float:
@@ -363,7 +373,7 @@ class ElogSession:
             self._write_checked(f"SENS:ELOG:CURR:RANG {config.current_range:G},{chan}")
 
         self._write_checked(f"SENS:ELOG:PER {config.period:.9G},{chan}")
-        self._write_checked(f"TRIG:ELOG:SOUR {config.trigger_source.upper()},{chan}")
+        self._write_checked(f"TRIG:ELOG:SOUR {config.trigger_source.strip().upper()},{chan}")
 
         # The instrument rounds the period to a 20.48 us grid and clamps it to
         # the parameter-count floor. Using the requested value would skew every
@@ -405,6 +415,12 @@ class ElogSession:
             raise RuntimeError(f"cannot arm from state {self.state.value}")
         self.init_attempted = True
         self._write_checked(f"INIT:ELOG {self.chanlist}")
+        if self.state is ElogState.STOPPED:
+            self._pending = {channel: [] for channel in self.config.channels}
+            self._next_index = 0
+            self.stats = ElogStats(period=self.actual_period)
+            self._t0 = self._last_fetch = 0.0
+            self.trigger_time_utc = None
         self.state = ElogState.INITIATED
 
     def mark_started(self) -> None:
@@ -418,7 +434,7 @@ class ElogSession:
         """Send this logger's own bus trigger."""
         if self.state is not ElogState.INITIATED:
             raise RuntimeError(f"cannot trigger from state {self.state.value}")
-        if self.config.trigger_source.upper() == "BUS":
+        if self.config.trigger_source.strip().upper() == "BUS":
             self._write_checked(f"TRIG:ELOG {self.chanlist}")
             # Retain the legacy trigger-completion hook used by session
             # adapters to measure trigger latency. The strict drain above
