@@ -1,7 +1,9 @@
 """Atomic publication and cache storage regressions."""
 import os
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,12 +194,61 @@ def test_pid_probe_posix_errors(monkeypatch, error, alive):
     assert storage._pid_is_alive(4567) is alive
 
 
-def test_pid_probe_windows_conservatively_retains(monkeypatch):
-    monkeypatch.setattr(storage.sys, 'platform', 'win32')
+@pytest.mark.parametrize('handle, last_error, exit_code, query_ok, alive', [
+    (None, 87, None, None, False),        # ERROR_INVALID_PARAMETER: no such process
+    (None, 5, None, None, True),          # ERROR_ACCESS_DENIED
+    (None, 1234, None, None, True),       # unknown failure
+    (2 ** 40, 0, 259, 1, True),           # STILL_ACTIVE, 64-bit handle
+    (2 ** 40, 0, 0, 1, False),            # exited
+    (2 ** 40, 0, 0, 0, True),             # exit code query failed
+    (2 ** 40, 0, None, OSError(), True),  # exception must still close the handle
+])
+def test_pid_probe_windows(monkeypatch, handle, last_error, exit_code, query_ok, alive):
+    closed = []
+
+    def open_process(access, inherit, pid):
+        assert (access, inherit, pid) == (0x1000, False, 4567)
+        return handle
+
+    def get_exit_code(h, ref):
+        assert h == handle
+        if isinstance(query_ok, Exception):
+            raise query_ok
+        ref._obj.value = exit_code
+        return query_ok
+
+    def close_handle(h):
+        closed.append(h)
+        return 1
+
+    kernel32 = SimpleNamespace(OpenProcess=open_process, GetExitCodeProcess=get_exit_code,
+                               CloseHandle=close_handle)
+
+    def load(name, use_last_error=False):
+        assert (name, use_last_error) == ('kernel32', True)
+        return kernel32
+
     def unexpected(*args):
         pytest.fail('Windows must not use os.kill as an existence probe')
+
+    monkeypatch.setattr(storage.sys, 'platform', 'win32')
     monkeypatch.setattr(storage.os, 'kill', unexpected)
-    assert storage._pid_is_alive(4567)
+    monkeypatch.setattr(storage.ctypes, 'WinDLL', load, raising=False)
+    monkeypatch.setattr(storage.ctypes, 'get_last_error', lambda: last_error, raising=False)
+    assert storage._pid_is_alive(4567) is alive
+    assert closed == ([] if handle is None else [handle])
+    if handle is not None:
+        assert open_process.restype is wintypes.HANDLE
+        assert get_exit_code.argtypes[0] is wintypes.HANDLE
+        assert close_handle.argtypes == [wintypes.HANDLE]
+
+
+def test_pid_probe_windows_load_failure_retains(monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError('no kernel32')
+    monkeypatch.setattr(storage.sys, 'platform', 'win32')
+    monkeypatch.setattr(storage.ctypes, 'WinDLL', fail, raising=False)
+    assert storage._pid_is_alive(4567) is True
 
 
 @pytest.mark.parametrize('retry', ['sweep', 'evict'])
@@ -226,3 +277,11 @@ def test_lru_retires_before_delete_and_retries_residue(cache_root, monkeypatch, 
         storage.evict_lru(cache_root, 0, {directory.name})
     assert not retired[0].exists()
     assert (directory / 'meta.json').read_bytes() == b'new cache'
+
+
+def test_pid_probe_windows_oversize_pid_is_not_truncated(monkeypatch):
+    loaded = []
+    monkeypatch.setattr(storage.sys, 'platform', 'win32')
+    monkeypatch.setattr(storage.ctypes, 'WinDLL', lambda *a, **k: loaded.append(a), raising=False)
+    assert storage._pid_is_alive(2**32 + 4567) is True
+    assert not loaded

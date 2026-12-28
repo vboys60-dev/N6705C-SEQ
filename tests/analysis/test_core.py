@@ -2,6 +2,7 @@
 import datetime
 import hashlib
 import json
+import struct
 import sys
 import threading
 import time
@@ -468,3 +469,59 @@ def test_header_search_is_bounded_and_cancellable(monkeypatch):
     flag.set()
     with pytest.raises(AnalysisCancelled):
         core.parse_dlog(b'<dlog></dlog>\n', cancel=flag)
+
+
+def _nan_entry(n=64 * 200):
+    V = np.arange(n, dtype=np.float32)
+    V[3] = np.nan          # partial block: valid extrema must survive
+    V[64:128] = np.nan     # all-NaN block
+    I = np.ones(n, dtype=np.float32)
+    lod = core.build_lod({1: V}, {1: I}, n, [1])
+    flat = {f'{key}_l{level}{which}': arr
+            for key, levels in lod.items() for level in (0, 1)
+            for which, arr in zip(('min', 'max'), levels[f'level{level}'])}
+    return {'meta': {'tint': 1.0, 'nRecords': n}, 'V': {1: V}, 'I': {1: I}, 'lod': flat}, lod
+
+
+def test_lod_ignores_nan_like_viewer():
+    assert core.CACHE_VERSION == 2
+    _, lod = _nan_entry()
+    for key in ('V1', 'P1'):
+        mn, mx = lod[key]['level0']
+        assert mn.dtype == mx.dtype == np.float32
+        assert (mn[0], mx[0]) == (0, 63)
+        assert (mn[1], mx[1]) == (np.inf, -np.inf)
+        mn, mx = lod[key]['level1']
+        assert (mn[0], mx[0]) == (0, 4095)
+    nan = np.full(5000, np.nan, dtype=np.float32)
+    lod = core.build_lod({1: nan}, {1: nan}, nan.size, [1])
+    for level in ('level0', 'level1'):
+        mn, mx = lod['V1'][level]
+        assert np.all(mn == np.inf) and np.all(mx == -np.inf)
+
+
+@pytest.mark.parametrize('hi, n_buckets, first, second', [
+    (255, 4, (0, 63), (np.inf, -np.inf)),            # raw scan
+    (12799, 200, (0, 63), (np.inf, -np.inf)),        # LOD, one entry per bucket
+    (12799, 100, (0, 63), (128, 255)),               # LOD, merged entries
+])
+def test_buckets_ignore_nan(hi, n_buckets, first, second):
+    entry, _ = _nan_entry()
+    _, mn, mx = core.compute_buckets(entry, 'V', 1, 0, hi, n_buckets, False, 0)
+    assert (mn[0], mx[0]) == first
+    assert (mn[1], mx[1]) == second
+
+
+def test_lod_level_merge_ignores_nan():
+    values = np.array([np.nan, 1, np.nan, np.nan], dtype=np.float32)
+    level = {'min': values, 'max': values, 'factor': 64, 'n': 4}
+    _, mn, mx = core._buckets_from_lod_level(level, 0, 255, 1.0, 2)
+    assert mn.tolist() == [1, np.inf] and mx.tolist() == [1, -np.inf]
+
+
+def test_model_is_not_borrowed_from_another_channel():
+    header = (b'<dlog><tint>0.001</tint>'
+              b'<channel id="1"><sense_volt>1</sense_volt></channel>'
+              b'<channel id="2"><sense_volt>1</sense_volt><model>N6781A</model></channel></dlog>\n')
+    data = header + struct.pack('>II2f', 0, 1, 1.0, 2.0)
+    assert core.parse_dlog(data)['channelModels'] == ['CH1', 'N6781A', None, None]

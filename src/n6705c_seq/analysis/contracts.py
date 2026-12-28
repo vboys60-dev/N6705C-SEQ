@@ -569,7 +569,7 @@ class DlogMeta(TypedDict):
     cacheVersion: int                # T3+: CACHE_VERSION; absent in T1 legacy
 
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 class LodLayoutItem(TypedDict):
