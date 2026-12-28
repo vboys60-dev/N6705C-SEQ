@@ -319,3 +319,54 @@ def test_scan_returns_partial_after_list(monkeypatch, target):
     ]
     assert time.monotonic() - start < 4
     assert {p.pid for p in mp.active_children()} == before
+
+
+@pytest.mark.parametrize("failure", ["start", "poll", "recv", "timeout"])
+@pytest.mark.parametrize("survives_terminate", [False, True])
+def test_native_probe_cleans_up_pipes_and_child(monkeypatch, failure, survives_terminate):
+    closed, events = set(), []
+
+    def fail(stage):
+        if failure == stage:
+            raise OSError(f"injected {stage} failure")
+
+    class Process:
+        alive = False
+
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            fail("start")
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
+            events.append("terminate")
+            self.alive = survives_terminate
+
+        def kill(self):
+            events.append("kill")
+            self.alive = False
+
+        def join(self, timeout=None):
+            assert timeout is not None, "unbounded join"
+
+    def poll(timeout):
+        fail("poll")
+        return failure != "timeout"
+
+    parent = SimpleNamespace(poll=poll, recv=lambda: fail("recv"), close=lambda: closed.add("parent"))
+    child = SimpleNamespace(close=lambda: closed.add("child"))
+    monkeypatch.setattr(mp, "Pipe", lambda duplex: (parent, child))
+    monkeypatch.setattr(mp, "Process", Process)
+    monkeypatch.setattr(transport, "_native_backend_safe_cache", None)
+
+    assert transport._native_backend_safe(0.1) is False
+    assert closed == {"parent", "child"}
+    if failure == "start":
+        assert events == []
+    else:
+        assert events == ["terminate"] + ["kill"] * survives_terminate
