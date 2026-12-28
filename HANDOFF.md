@@ -2,7 +2,7 @@
 
 多台 N6705C 的**上電時序**工具。讀 CSV 表（每通道：延遲、低/高電壓、上升/維持/下降時間），在多台主機上依表上電。設計兩台（8 通道），程式不限台數。
 
-最後更新：2026-12-28　`main` `5b1e3f1`（PR #65、#66 已合併，Wave 0 完成）。無未合併 PR；pytest 1886 過／7 跳過；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
+最後更新：2026-12-28　`main` `42a080e`（Wave 0 PR #65–#66、Wave 3 PR #67–#71 已合併）。無未合併 PR；pytest 2433 過／7 跳過；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
 
 | 區塊 | 狀態 |
 |---|---|
@@ -24,11 +24,19 @@
 5. `hw_arb_results/`、`hw_list_results/` 是實機輸出資料夾，不要 commit。
 6. 新工作一律從 `main` 開。本機 `test/record-enabled` 分支已無用（旗標已在 main 開啟），可刪（等使用者同意）。
 
-## 0.1 最新進度：Wave 0 完成（PR #65、#66 已合併，2026-12-28）
+## 0.1 最新進度：Wave 0 與 Wave 3 已合併（2026-12-28）
 
-**接手順序**：從 `main`（`5b1e3f1`）依本機 `docs/review-remediation-plan.md` 進入 **Wave 1**（3 條零檔案衝突並行：`W1-A` O1 notice、`W1-B` synth endpoints、`W1-C` E36441A safety；Wave 1–3 全數不需實機）。開工、commit、PR、merge 均等使用者明說；開新 worktree 前建議先 `git worktree prune` 清掉舊 PR #61–#64 遺留的 prunable worktree。
+**接手順序**：從 `main`（`42a080e`）依本機 `docs/review-remediation-plan.md` 進入 **Wave 1**（3 條零檔案衝突並行：`W1-A` O1 notice、`W1-B` synth endpoints、`W1-C` E36441A safety）→ **Wave 2**（6 條並行：`W2-A`..`W2-F`）；剩餘 Wave 1–2 全數不需實機。開工、commit、PR、merge 均等使用者明說。
 
-### 已合併：PR #65（`00f1770`）＋ PR #66（`5b1e3f1`）
+### 已合併：Wave 3（PR #67–#71，Codex `gpt-6.1-sol` high 實作＋Claude Opus High 驗收 PASS）
+
+- **W3-A（PR #69，`core/dlog.py`）**：`transfer()` 於 `query_binary` 後立即 `check_errors`，改同目錄暫存檔＋`os.replace` 原子寫入並於失敗時保留遠端檔；`DlogConfig.validate()` 驗 `isfinite` 與拒絕重複通道。
+- **W3-B（PR #71，`core/elog.py`）**：從 `STOPPED` 重新 `arm()` 時重設 `_pending`、`_next_index`、`stats` 與時間狀態；`ElogConfig.validate()` 驗 `isfinite`、拒絕重複通道並統一 `.strip()` `trigger_source`。
+- **W3-C（PR #68，`core/{channels,function,delay,channel_delay,acquire}.py`、`core/arb/{models,delay}.py`）**：`channels.scpi_commands()` 依方向排序 sense／bandwidth（`HIGH*` 先 `EXT` 後 `BWID`，`LOW` 先 `BWID` 後 `INT`）消除 `-221`；7 個模組全面補 `isfinite` 檢查並保留 `exp_time=0` 契約。
+- **W3-D（PR #67，`record/backend.py`）**：`_layout()` 於 `trigger == 0` 且 `write != records` 時拒絕發布並保留 `.part`，與 `analysis/core.py:parse_dlog` 對齊。
+- **W3-E（PR #70，啟動器與 CI）**：`N6705C-SEQ.bat` 改以 `import n6705c_seq` 驗安裝並維持 CRLF；`N6705C-SEQ.command` 改自動偵測 `.venv`／`PATH`；`.github/workflows/ci.yml` 補頂層 `contents: read`、`timeout-minutes` 與 tag／version 比對；`packaging/build.ps1` 為 `--selftest` 加 60 s 逾時（相容 PowerShell 5.1／7）。
+
+### 已合併：Wave 0（PR #65 `00f1770`＋PR #66 `5b1e3f1`）
 
 - **PR #65（開輸出前安全檢查）**：
   - SMU 通道：`FUNC?` 須為 `VOLT`（全部 SMU）；`EMUL?` 須為 `PS4Q／PS2Q／PS1Q`，已限縮至實機確認支援的 `_EMUL_VERIFIED_MODELS = {"N6781A"}`（`499eabd`），避免誤擋未驗的 `N6785A`／`N6784A`。日後接上 `MY65000381`（N6785A CH1、CH3）可補跑唯讀查詢：
@@ -220,10 +228,10 @@ git diff d6b9d2a..HEAD -- src/n6705c/core/
 diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 ```
 
-自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`arb/multi.py`、`arb/runner.py`。
-`instrument.py`：OUTP?／MEAS:VOLT?／MEAS:CURR?／STAT:OPER:COND?／STAT:QUES:COND? 回覆數量不符改 raise ValueError（`_per_channel`，fix/review-followups）。
+自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`channels.py`、`function.py`、`delay.py`、`channel_delay.py`、`acquire.py`、`arb/models.py`、`arb/delay.py`、`arb/multi.py`、`arb/runner.py`、`arb/sequence.py`。
+`instrument.py`：OUTP?／MEAS:VOLT?／MEAS:CURR?／STAT:OPER:COND?／STAT:QUES:COND? 回覆數量不符改 raise ValueError（`_per_channel`，PR #66）。
 
-## 14. 審查與修復（PR #31–#64）
+## 14. 審查與修復（PR #31–#71）
 
 流程：Codex 審查 → Opus 複核 → 任務拆分 → Codex 各開 worktree 並行 → Opus 驗收（突變驗證）→ 合併。已修的問題看 git log；以下是**改動時不可退回的行為**：
 

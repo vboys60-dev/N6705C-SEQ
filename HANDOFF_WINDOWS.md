@@ -1,6 +1,6 @@
 # N6705C-SEQ　Windows 版交接文件
 
-通用設計見 `HANDOFF.md`；本文只講 Windows 的散佈、使用、已知問題。更新：2026-10-31（環境與測試見 §7）。
+通用設計見 `HANDOFF.md`；本文只講 Windows 的散佈、使用、已知問題。更新：2026-12-28（環境與測試見 §7）。
 
 ## 1. 三種給 Windows 用戶的形式
 
@@ -45,7 +45,7 @@ GUI 需要 Microsoft Edge WebView2 Runtime，不隨 exe 打包；Windows 11 已�
 
 ## 6. Windows 端到端驗收清單（分析分頁，未實機驗）
 
-> **狀態：未實機驗。** 目前只有 macOS 上的 pytest／node 測試與 `build.ps1` 的 bundle 檢查（`viewer.html` 存在）。下列每一項都要在 Windows 11 上實際操作並記錄結果；`ANALYSIS_ENABLED`（`src/n6705c_seq/analysis/contracts.py`）在驗收前維持 `False`，分頁不會出現。
+> **狀態：未實機驗。** 目前只有 macOS 上的 pytest／node 測試與 `build.ps1` 的 bundle 檢查（`viewer.html` 存在）。下列每一項都要在 Windows 11 上實際操作並記錄結果；`ANALYSIS_ENABLED`（`src/n6705c_seq/analysis/contracts.py`）目前已為 `True`（分頁預設顯示）。
 > 註：分頁的契約與設計見 `docs/analysis-contract.md`，這裡只列人要點的步驟。
 
 先決條件：`ANALYSIS_ENABLED = True` 的建置（本機 `pip install -e ".[build]"` 後 `.\packaging\build.ps1`），或 `python run.py` 在同一份程式碼上跑。
@@ -96,9 +96,9 @@ ARM 虛擬機上跑的是 x64 的 Python 與 wheel（pip 取到 `win_amd64`）�
 
 ## 8. 錄製驗收清單（未實機驗）
 
-> **狀態：未實機驗。** 下列項目須在 Windows 11 手動操作並記錄結果；H0 尚未實測。`src/n6705c_seq/record/contracts.py:12` 的 `RECORD_ENABLED` 預設維持 `False`，正式啟用須等實機驗收後由使用者決定。
+> **狀態：未實機驗。** 下列項目須在 Windows 11 手動操作並記錄結果；H0 尚未實測。`src/n6705c_seq/record/contracts.py:12` 的 `RECORD_ENABLED` 已依 2026-12-12 使用者裁決設為 `True`（PR #61）。
 
-先決條件：從 repo 根目錄、已啟用的 Windows Python 3.11+ 環境執行下列 PowerShell 指令。分別以 `RECORD_ENABLED = False`／`True` 建置測試版（修改後須重建 exe、重啟程式），驗收結束恢復 `False`；分析旗標 `ANALYSIS_ENABLED` 須為 `True` 才能進入該分頁。先用 Demo 驗 UI，再接 N6705C 驗 USB／LAN 錄製與檔案行為。
+先決條件：從 repo 根目錄、已啟用的 Windows Python 3.11+ 環境執行下列 PowerShell 指令（預設 `ANALYSIS_ENABLED = True`、`RECORD_ENABLED = True`；第 1 項可暫改 `RECORD_ENABLED = False` 重建測試後恢復 `True`）。先用 Demo 驗 UI，再接 N6705C 驗 USB／LAN 錄製與檔案行為。
 
 ```powershell
 python -m pip install -e ".[build]"
