@@ -88,6 +88,9 @@ input { accent-color: var(--accent); }
 .tabs [aria-selected="true"], .tabs [aria-selected="true"]:hover,
 .mode-tabs [aria-pressed="true"], .mode-tabs [aria-pressed="true"]:hover { background: var(--accent); color: var(--accent-text); }
 [hidden] { display: none !important; }
+.run-notice { display: flex; flex-shrink: 0; align-items: flex-start; gap: 8px; max-height: 20vh; overflow-y: auto; margin-bottom: 8px; padding: 8px; border: 1px solid var(--warn); border-radius: 6px; background: var(--surface); color: var(--text); }
+#run-notice-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-notice .btn { position: sticky; top: 0; }
 dialog { max-width: min(560px, 90vw); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; }
 dialog::backdrop { background: var(--border); }
 dialog h2 { font-size: 16px; }

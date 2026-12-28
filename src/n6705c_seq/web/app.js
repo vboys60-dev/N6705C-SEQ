@@ -27,6 +27,14 @@
       if (ready) Promise.resolve().then(() => tab.init()).catch(showError);
     },
     showResult(kind, title, text) {
+      // A modal would make Stop inert, so messages during a run go into the page instead.
+      const notice = document.getElementById("run-notice"), body = document.getElementById("run-notice-text");
+      if ((App.busy || kind === "warning") && notice && body) {
+        body.textContent += `${body.textContent ? "\n\n" : ""}${title}\n${text}`;
+        notice.hidden = false;
+        refit();
+        return;
+      }
       const dialog = document.getElementById("result-dialog");
       if (dialog.open) { results.push([kind, title, text]); return; }
       dialog.dataset.kind = kind;
@@ -52,11 +60,23 @@
   function showError(error) {
     App.showResult("error", App.t("run_result"), String(error?.message ?? error));
   }
+  // The notice changes the List panel height, which its width-only observers miss: Stop could be clipped.
+  function refit() { window.fitZoom?.(document.getElementById("list-tab")); }
+  function clearNotice() {
+    const notice = document.getElementById("run-notice");
+    if (!notice) return;
+    notice.hidden = true;
+    document.getElementById("run-notice-text").textContent = "";
+    refit();
+  }
+  document.getElementById("run-notice-close")?.addEventListener("click", clearNotice);
   window.addEventListener("error", event => {
     if (event.message && !event.message.startsWith("ResizeObserver loop")) showError(event.error ?? event.message);
   });
   document.getElementById("result-dialog").addEventListener("close", () => {
-    if (results.length) App.showResult(...results.shift());
+    // Drain until a modal opens: messages routed to the notice fire no further close event.
+    const dialog = document.getElementById("result-dialog");
+    while (results.length && !dialog.open) App.showResult(...results.shift());
   });
   window.addEventListener("unhandledrejection", event => {
     event.preventDefault();
@@ -95,6 +115,11 @@
         if (type === "state") {
           const p = args[0];
           if (p.seq <= App.stateSeq) continue; // late event from an interleaved poll: drop, do not emit
+          if (p.state === "power" && App.state !== "power") {
+            clearNotice();
+            const dialog = document.getElementById("result-dialog");
+            if (dialog.open) dialog.close();
+          }
           App.stateSeq = p.seq; App.state = p.state; App.gen = p.gen;
           App.busy = BUSY_STATES.includes(p.state);
           App.powerAllowed = p.state === "idle";
