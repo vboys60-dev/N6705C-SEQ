@@ -139,7 +139,7 @@ def test_tiny_spans_and_equal_levels():
     ("step", {"Start 0 V", "End 1 V", "Delay 10 ms", "End Time 10 ms"}),
     ("trapezoid", {"Offset 0 V", "Offset+Amp -1 V", "Start Time 10 ms", "Up Time 10 ms",
                    "High Time 10 ms", "Down Time 10 ms", "End Time 10 ms"}),
-    ("staircase", {"Start 0 V", "End 1 V", "Stair Time 10 ms", "Steps 5"}),
+    ("staircase", {"Start 0 V", "End 1 V", "Total Stair Time 10 ms", "Steps 5"}),
     ("exponential", {"Start 0 V", "End 1 V", "Exp Time 10 ms", "Tau 10 ms"}),
 ])
 def test_other_annotations(shape, expected):
@@ -360,3 +360,14 @@ def test_plan_serialization_errors_are_wrapped():
         with pytest.raises(ValueError) as converted:
             list_form.plan_from_dict(raw)
         assert str(converted.value) == f"plan: cannot read JSON: {error.value}"
+
+
+def test_copy_for_total_stair_time_and_blank_current_limit():
+    assert i18n.STRINGS["stair_time"][1] == "Total Stair Time"
+    # Code points keep this source file free of CJK: "total stair time" / "blank = keep instrument setting".
+    assert i18n.STRINGS["stair_time"][0] == "\u968e\u68af\u7e3d\u6642\u9593"
+    keep = "\u7559\u7a7a\uff1d\u6cbf\u7528\u5100\u5668\u76ee\u524d\u8a2d\u5b9a"
+    for key in ("current_limit_optional", "invalid_limit"):
+        zh, en = i18n.STRINGS[key]
+        assert keep in zh
+        assert "keep" in en and "current setting" in en

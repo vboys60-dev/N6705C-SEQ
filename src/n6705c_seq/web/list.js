@@ -146,6 +146,8 @@
     if (update && selected === null) return;
     const view = await preview();
     if (view.rev !== draftRev || !result(view)) return;
+    // the selection may be gone by now: deleting the last segment starts no new draft
+    if (update && !(selected !== null && selected < current().segments.length)) return;
     const segments = current(true).segments;
     if (update) { segments[selected] = view.segment; compile(); }
     else {
@@ -277,7 +279,9 @@
   }
   const lanes = element("canvas", root, null, "chart list-lanes");
   lanes.addEventListener("click", event => {
-    const list = compiled?.lanes || [], index = Math.floor((event.clientY - lanes.getBoundingClientRect().top) / (118 / Math.max(1, list.length)));
+    // fitZoom scales the panel: map the click back onto the 150 px high drawing.
+    const rect = lanes.getBoundingClientRect(), y = (event.clientY - rect.top) * 150 / rect.height;
+    const list = compiled?.lanes || [], index = Math.floor(y / (118 / Math.max(1, list.length)));
     if (list[index]) selectChannel(list[index].channel);
   });
   const channelBar = element("div", root, null, "row");

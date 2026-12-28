@@ -94,7 +94,7 @@ def load_csv(path: str | Path) -> list[SeqRow]:
             line = reader.line_num
             limit = (raw.get("current_limit_a") or "").strip()
             if limit and _number(raw, "current_limit_a", line) == 0:
-                raise ValueError(f"line {line}, column current_limit_a: 0 A is not a limit; leave it blank for none")
+                raise ValueError(f"line {line}, column current_limit_a: 0 A is not a limit; leave it blank to keep the instrument's current setting")
             sense = (raw.get("sense") or "").strip().lower()
             if sense not in SENSE_MODES:
                 raise ValueError(f"line {line}, column sense: {sense!r} is not blank, 2wire or 4wire")

@@ -150,3 +150,8 @@ def test_a_zero_current_limit_is_rejected_not_silently_dropped(tmp_path):
     path.write_text("enabled,name,delay_ms,low_v,high_v,rise_ms,hold_ms,fall_ms,current_limit_a\n1,A,1,0,1,1,1,1,0\n")
     with pytest.raises(ValueError, match="current_limit_a.*0 A"):
         load_csv(path)
+
+
+def test_zero_current_limit_says_blank_keeps_the_instrument_setting(tmp_path):
+    with pytest.raises(ValueError, match="leave it blank to keep the instrument's current setting"):
+        load_csv(write(tmp_path, "1,A,1,0,1,8,80,3,0\n"))

@@ -109,36 +109,41 @@
     document.getElementById("btn-test").disabled = !App.powerAllowed;
     for (const id of ["res-0", "res-1", "pick-0", "pick-1", "chk-demo"]) document.getElementById(id).disabled = App.state === "analysis";
   }
+  function dispatch(type, ...args) {
+    if (type === "state") {
+      const p = args[0];
+      if (p.seq <= App.stateSeq) return; // late event from an interleaved poll: drop, do not emit
+      if (p.state === "power" && App.state !== "power") {
+        clearNotice();
+        const dialog = document.getElementById("result-dialog");
+        if (dialog.open) dialog.close();
+      }
+      App.stateSeq = p.seq; App.state = p.state; App.gen = p.gen;
+      App.busy = BUSY_STATES.includes(p.state);
+      App.powerAllowed = p.state === "idle";
+      busyButtons();
+    } else if (type === "busy") {
+      if (App.stateSeq < 0) { App.busy = args[0]; App.powerAllowed = !args[0]; busyButtons(); }
+    } else if (type === "kind") {
+      App.kind = args[0];
+      document.getElementById("tab-list").disabled = !LIST_VERIFIED || App.kind === "E36441A";
+      if (App.kind === "E36441A") selectTab("seq");
+    } else if (type === "result") {
+      App.showResult(...args);
+    }
+    emit(type, ...args);
+  }
+  let pollFailures = 0; // consecutive failed polls: sets the backoff and reports only the first
   async function poll() {
     try {
-      for (const [type, ...args] of await App.api.poll()) {
-        if (type === "state") {
-          const p = args[0];
-          if (p.seq <= App.stateSeq) continue; // late event from an interleaved poll: drop, do not emit
-          if (p.state === "power" && App.state !== "power") {
-            clearNotice();
-            const dialog = document.getElementById("result-dialog");
-            if (dialog.open) dialog.close();
-          }
-          App.stateSeq = p.seq; App.state = p.state; App.gen = p.gen;
-          App.busy = BUSY_STATES.includes(p.state);
-          App.powerAllowed = p.state === "idle";
-          busyButtons();
-        } else if (type === "busy") {
-          if (App.stateSeq < 0) { App.busy = args[0]; App.powerAllowed = !args[0]; busyButtons(); }
-        } else if (type === "kind") {
-          App.kind = args[0];
-          document.getElementById("tab-list").disabled = !LIST_VERIFIED || App.kind === "E36441A";
-          if (App.kind === "E36441A") selectTab("seq");
-        } else if (type === "result") {
-          App.showResult(...args);
-        }
-        emit(type, ...args);
+      for (const event of await App.api.poll()) {
+        try { dispatch(...event); } catch (error) { showError(error); }
       }
+      pollFailures = 0;
     } catch (error) {
-      showError(error);
+      if (!pollFailures++) showError(error);
     }
-    window.setTimeout(poll, 100);
+    window.setTimeout(poll, Math.min(5000, 100 * 2 ** Math.max(0, pollFailures - 1)));
   }
   document.getElementById("tab-seq").addEventListener("click", () => selectTab("seq"));
   document.getElementById("tab-list").addEventListener("click", () => selectTab("list"));
@@ -177,6 +182,8 @@
   });
   window.addEventListener("pywebviewready", async () => {
     App.api = window.pywebview.api;
+    // Before poll(): an E36441A "kind" event must be able to lock the tab again.
+    document.getElementById("tab-list").disabled = !LIST_VERIFIED;
     poll();
     try {
       const translated = await App.api.strings();

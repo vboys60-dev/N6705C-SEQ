@@ -135,7 +135,7 @@ def parse_plan(raw) -> ListPlan:
         if current_limit is not None:
             _number(current_limit, "current_limit", location)
             if current_limit <= 0:
-                raise ValueError(f"{location}: current_limit must be > 0 (leave blank for no limit)")
+                raise ValueError(f"{location}: current_limit must be > 0 (leave blank to keep the instrument's current setting)")
         sense = raw_ch.get("sense", "")
         if sense not in SENSE_MODES:
             raise ValueError(f"{location}: sense must be one of {SENSE_MODES}")

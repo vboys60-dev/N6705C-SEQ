@@ -375,8 +375,8 @@ class Node {
   get firstChild() { return this.children[0]; }
   get lastChild() { return this.children.at(-1); }
   addEventListener(type, fn) { this.events[type] = fn; }
-  async fire(type) { return this.events[type]?.({clientY: 20}); }
-  getBoundingClientRect() { return {width: 600, top: 0}; }
+  async fire(type, clientY = 20) { return this.events[type]?.({clientY}); }
+  getBoundingClientRect() { return {width: 600, top: 0, height: parseFloat(this.style.height) * (this.zoom ?? 1)}; }
   scrollIntoView() {}
   querySelectorAll(selector) {
     const all = this.children.flatMap(c => [c, ...c.querySelectorAll(selector)]);
@@ -565,6 +565,39 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
   await blocked; await flush();
   assert.equal(choice.value, "3");
   assert.equal(messages.at(-1)[2], "invalid delay");
+  field("channel_delay_s").value = "0";
+  api.list_compile = realCompile;
+  tab.relabel(); await flush();
+  {
+    // lane clicks are mapped through the zoomed canvas height, not raw pixels
+    const two = [1, 2].map(n => ({...lane, channel: n, measured: null}));
+    api.list_compile = async (...a) => ({...await realCompile(...a), lanes: two, n_points: 10,
+      budget: {delay: 1, n_points: 10, pad: 2}});
+    tab.relabel(); await flush();
+    canvases[0].zoom = 0.5;
+    choice.value = "1"; await choice.fire("change"); await flush();
+    await canvases[0].fire("click", 35); await flush(); // logical y 70: second lane (59..118)
+    assert.equal(choice.value, "2", "zoomed lane click");
+    await canvases[0].fire("click", 25); await flush(); // logical y 50: first lane
+    assert.equal(choice.value, "1");
+    canvases[0].zoom = 1;
+    api.list_compile = realCompile;
+  }
+  {
+    // the selected segment is deleted while "update" is still waiting for its preview
+    const realDraft = api.list_draft;
+    const saved = async () => { await action("run_list").fire("click"); return args[0].channels[0].segments; };
+    while ((await saved()).length > 1) { await action("delete").fire("click"); await flush(); }
+    if (!(await saved()).length) { await action("add").fire("click"); await flush(); }
+    let release;
+    api.list_draft = (...a) => new Promise(resolve => { release = async () => resolve(await realDraft(...a)); });
+    const updating = action("update").fire("click");
+    await action("delete").fire("click");
+    await release(); await updating; await flush();
+    api.list_draft = realDraft;
+    const segments = await saved();
+    assert.deepEqual(Object.keys(segments), [], "stale update must not write segments[null]");
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 '''
     preview = list_form.draft_view("step", {"start": "0", "end": "1", "delay": "0.01", "end_time": "0.01"}, "1")["preview"]
