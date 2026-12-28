@@ -9,8 +9,7 @@ $zip = "dist\N6705C-SEQ-$version-windows-x64.zip"
 pyinstaller packaging\n6705c_seq.spec --noconfirm
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
-# The analysis viewer is served from disk, and the tab is hidden by ANALYSIS_ENABLED, so no
-# self-test exercises it; check the bundle directly.
+# The GUI self-test exercises analysis; also check that its viewer asset was bundled.
 $viewer = Get-ChildItem -Path $app -Recurse -Filter viewer.html | Where-Object { $_.DirectoryName -match 'analysis[\\/]web$' }
 if (-not $viewer) { throw "analysis/web/viewer.html missing from bundle" }
 
@@ -22,7 +21,12 @@ $cli = (Resolve-Path "$app\n6705c-seq-cli.exe").Path
 if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
 
 $gui = (Resolve-Path "$app\N6705C-SEQ.exe").Path
-$p = Start-Process -FilePath $gui -ArgumentList '--selftest' -Wait -PassThru
+$p = Start-Process -FilePath $gui -ArgumentList '--selftest' -PassThru
+$null = $p.Handle
+if (-not $p.WaitForExit(60000)) {
+    taskkill /PID $p.Id /T /F | Out-Null
+    throw "GUI self-test timed out after 60 seconds"
+}
 if ($p.ExitCode -ne 0) { throw "GUI self-test failed" }
 
 Copy-Item examples -Destination $app -Recurse
