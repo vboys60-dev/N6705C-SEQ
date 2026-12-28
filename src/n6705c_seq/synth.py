@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from dataclasses import asdict, dataclass
 
 from n6705c.core.arb import ArbSpec, ConstantDwellArb
@@ -61,18 +62,27 @@ def value(seg: Segment, u: float) -> float:
         return p["offset"] + p["amplitude"] * (s if seg.shape == "sine" else 2 / math.pi * math.asin(s))
     if seg.shape == "trapezoid":
         lo, hi = p["offset"], p["offset"] + p["amplitude"]
+
+        def level(frac):
+            raw = lo + p["amplitude"] * min(max(frac, 0.0), 1.0)
+            return min(max(raw, min(lo, hi)), max(lo, hi))
+
         if p["start_time"] > 0 and u <= p["start_time"]:
             return lo
         u -= p["start_time"]
         if p["up_time"] > 0 and u <= p["up_time"]:
-            return lo + p["amplitude"] * u / p["up_time"]
+            return level(u / p["up_time"])
         u -= p["up_time"]
         if p["high_time"] > 0 and u <= p["high_time"]:
             return hi
         u -= p["high_time"]
         if p["down_time"] > 0 and u <= p["down_time"]:
-            return hi - p["amplitude"] * u / p["down_time"]
-        return lo
+            return level(1.0 - u / p["down_time"])
+        if p["down_time"] > 0 or p["end_time"] > 0:
+            return lo
+        return hi if p["up_time"] > 0 or p["high_time"] > 0 else lo
+    if seg.shape == "step" and p["end_time"] == 0 and u >= p["delay"]:
+        return p["end"]
     if u <= p["delay"]:
         return p["start"]
     u -= p["delay"]
@@ -97,11 +107,41 @@ def channel_duration(ch: ChannelList) -> float:
     return ch.delay + sum(base_duration(seg) * seg.repeat for seg in ch.segments)
 
 
+def _point_counts(ch: ChannelList, dwell: float) -> tuple[int, list[int]]:
+    """Return delay points and unclamped segment points; each segment occupies at least one."""
+    cum_ideal = ch.delay
+    cum_pts = delay = round(ch.delay / dwell)
+    counts = []
+    for seg in ch.segments:
+        cum_ideal += base_duration(seg) * seg.repeat
+        counts.append(round(cum_ideal / dwell) - cum_pts)
+        cum_pts += max(1, counts[-1])
+    return delay, counts
+
+
 def auto_dwell(plan: ListPlan) -> float:
-    """Choose the smallest grid interval fitting the ideal period."""
-    period = max((channel_duration(ch) for ch in plan.channels if ch.enabled and ch.segments), default=0.0)
-    dwell = max(CDWELL_DWELL_MIN, period / CDWELL_MAX_POINTS)
-    return math.ceil(dwell / CDWELL_DWELL_GRANULARITY) * CDWELL_DWELL_GRANULARITY
+    """Choose a near-smallest grid interval fitting the synthesized points."""
+    live = [ch for ch in plan.channels if ch.enabled and ch.segments]
+    period = max((channel_duration(ch) for ch in live), default=0.0)
+    steps = math.ceil(max(CDWELL_DWELL_MIN, period / CDWELL_MAX_POINTS) / CDWELL_DWELL_GRANULARITY)
+    top = math.floor(CDWELL_DWELL_MAX / CDWELL_DWELL_GRANULARITY)
+
+    def fits(s: int) -> bool:
+        for ch in live:
+            delay, counts = _point_counts(ch, s * CDWELL_DWELL_GRANULARITY)
+            if delay + sum(max(1, n) for n in counts) > CDWELL_MAX_POINTS:
+                return False
+        return True
+
+    # More segments than points can never fit, so leave that to the point-budget error.
+    if any(len(ch.segments) > CDWELL_MAX_POINTS for ch in live) or (steps <= top and fits(steps)):
+        return steps * CDWELL_DWELL_GRANULARITY
+    if not fits(top):  # unsolvable: return an out-of-range dwell for compile_plan to report
+        return max(steps, top + 1) * CDWELL_DWELL_GRANULARITY
+    # Point counts never increase with dwell. round() can fit top even when steps > top.
+    low = min(steps, top)
+    low += bisect_left(range(low, top), True, key=fits)
+    return low * CDWELL_DWELL_GRANULARITY
 
 
 def _check_segment(seg: Segment, dwell: float, where: str, c: Compiled) -> None:
@@ -144,20 +184,21 @@ def compile_plan(plan: ListPlan) -> Compiled:
         if plan.dwell is None:
             c.dwell = auto_dwell(plan)
         else:
-            c.dwell = round(plan.dwell / CDWELL_DWELL_GRANULARITY) * CDWELL_DWELL_GRANULARITY
+            steps = round(plan.dwell / CDWELL_DWELL_GRANULARITY)
+            if plan.dwell <= CDWELL_DWELL_MAX:  # never round a legal value past the maximum
+                steps = min(steps, math.floor(CDWELL_DWELL_MAX / CDWELL_DWELL_GRANULARITY))
+            c.dwell = steps * CDWELL_DWELL_GRANULARITY
         if not CDWELL_DWELL_MIN <= c.dwell <= CDWELL_DWELL_MAX:
             c.errors.append(f"dwell must be in {CDWELL_DWELL_MIN:g}..{CDWELL_DWELL_MAX:g} s")
             return c
 
         for ch in live:
-            cum_ideal = ch.delay
-            cum_pts = c.delay_points[ch.channel] = round(ch.delay / c.dwell)
+            c.delay_points[ch.channel], counts = _point_counts(ch, c.dwell)
+            cum_pts = c.delay_points[ch.channel]
             info = c.segments[ch.channel] = []
-            for i, seg in enumerate(ch.segments, start=1):
+            for i, (seg, n) in enumerate(zip(ch.segments, counts), start=1):
                 where = f"CH{ch.channel} segment {i}"
                 want = base_duration(seg) * seg.repeat
-                cum_ideal += want
-                n = round(cum_ideal / c.dwell) - cum_pts
                 if n < 1:
                     n = 1
                     c.warnings.append(f"{where}: rounds to 0 points, kept 1 point")
@@ -190,7 +231,7 @@ def compile_plan(plan: ListPlan) -> Compiled:
                     # Rounded-up tails hold the endpoint instead of starting another repeat.
                     tau = min((k + 1) * c.dwell, info.requested)
                     u = tau - T * (math.ceil(tau / T) - 1)
-                    if tau == info.requested or abs(u) <= 2 * math.ulp(tau):
+                    if tau == info.requested or min(abs(u), abs(T - u)) <= 2 * math.ulp(tau):
                         u = T
                     pts.append(value(seg, u))
             pts.extend([pts[-1]] * c.pad_points[ch.channel])
