@@ -207,9 +207,11 @@ def _layout(part, cfg, period):
         stream.seek(end)
         trigger, write = struct.unpack(">II", stream.read(8))
     records = payload // record_bytes
+    # Analysis uses write as the count for trigger=0; mismatches can fail parsing or reorder samples.
     # Real N6705C (E.02.09) BUS-triggered logs carry trigger=0xFFFFFFFF ("no trigger") and a write
     # index that is not the record count; the byte length alone fixes N, so only the sentinel is allowed.
-    if trigger not in (0, 0xFFFFFFFF) or records > 2 ** 32 - 1:
+    if (trigger not in (0, 0xFFFFFFFF) or records > 2 ** 32 - 1
+            or (trigger == 0 and write != records)):
         raise ValueError("Unsupported native DLOG indices")
     if records == 0:
         raise c.NoRecordsError("Recording contains no complete records")

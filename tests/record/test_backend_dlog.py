@@ -849,15 +849,77 @@ def _native(path, trigger, write, records=3):
               '<sense_curr>1</sense_curr></channel>\n<frame><sense_minmax>0</sense_minmax><offset>0</offset>'
               '<tint>0.001024</tint><time>5</time></frame>\n</dlog>\n')
     import struct
-    path.write_bytes(header.encode() + struct.pack('>II', trigger, write) + bytes(8 * records))
+    samples = np.arange(2 * records, dtype='>f4').tobytes()
+    path.write_bytes(header.encode() + struct.pack('>II', trigger, write) + samples)
     return dict(channels=[2], sense_volt=True, sense_curr=True)
 
 
-@pytest.mark.parametrize('trigger, write, note', [(0, 3, False), (0xFFFFFFFF, 3, False), (0xFFFFFFFF, 9742, True), (0, 9742, True)])
+@pytest.mark.parametrize('trigger, write, note', [(0, 3, False), (0xFFFFFFFF, 3, False), (0xFFFFFFFF, 9742, True)])
 def test_native_indices_hardware_sentinel_is_accepted_with_note(tmp_path, trigger, write, note):
     cfg = _native(tmp_path / 'x.part', trigger, write)
     layout = module._layout(tmp_path / 'x.part', cfg, 0.001024)
     assert layout['records'] == 3 and ('note' in layout) is note
+
+
+@pytest.mark.parametrize('write', [0, 2, 4, 9742])
+def test_native_zero_trigger_with_mismatched_write_is_rejected(tmp_path, write):
+    part = tmp_path / 'x.part'
+    cfg = _native(part, 0, write)
+    raw = part.read_bytes()
+    with pytest.raises(ValueError, match='indices'):
+        module._layout(part, cfg, 0.001024)
+    assert part.read_bytes() == raw
+
+
+@pytest.fixture
+def native_download(rig, tmp_path, monkeypatch):
+    def prepare(trigger, write):
+        source = tmp_path / 'native.dlog'
+        cfg = _native(source, trigger, write)
+        raw = source.read_bytes()
+        rig.cfg.update(cfg, period_s=0.001024, duration_s=1)
+        monkeypatch.setattr(module, '_transfer', lambda session, remote, part: part.write_bytes(raw))
+        return raw
+    return prepare
+
+
+@pytest.mark.parametrize('write', [0, 2, 4, 9742])
+@pytest.mark.parametrize('overwrite', [False, True])
+def test_native_zero_trigger_mismatch_refuses_publication_and_keeps_part(
+        rig, clock, native_download, write, overwrite):
+    raw = native_download(0, write)
+    side = Path(str(rig.final) + '.json')
+    if overwrite:
+        rig.final.write_bytes(b'previous recording')
+        side.write_bytes(b'previous metadata')
+    with pytest.raises(ValueError, match='indices'):
+        rig.build().run(clock, lambda status: None)
+    assert Path(str(rig.final) + '.part').read_bytes() == raw
+    meta = read_meta(rig, True)
+    assert meta['complete'] is False and meta['layout_pending'] is True
+    if overwrite:
+        assert rig.final.read_bytes() == b'previous recording'
+        assert side.read_bytes() == b'previous metadata'
+    else:
+        assert not rig.final.exists() and not side.exists()
+    assert rig.transport.fake.dlog_file in rig.transport.fake.files
+    assert not any(cmd.startswith('MMEM:DEL') for cmd, _ in rig.transport.calls)
+
+
+@pytest.mark.parametrize('trigger, write, note', [(0, 3, False), (0xFFFFFFFF, 3, False), (0xFFFFFFFF, 9742, True)])
+def test_native_valid_indices_publish_in_parser_file_order(rig, clock, native_download, trigger, write, note):
+    raw = native_download(trigger, write)
+    result = rig.build().run(clock, lambda status: None)
+    assert rig.final.read_bytes() == raw
+    parsed = parse_dlog(raw)
+    assert result['records'] == parsed['nRecords'] == read_meta(rig)['records'] == 3
+    np.testing.assert_array_equal(parsed['V'][2], [0, 2, 4])
+    np.testing.assert_array_equal(parsed['I'][2], [1, 3, 5])
+    assert any('write index' in text for text in result['notes']) is note
+    assert read_meta(rig)['complete'] is True
+    assert not Path(str(rig.final) + '.part').exists()
+    assert not Path(str(rig.final) + '.json.part').exists()
+    assert not rig.transport.fake.files
 
 
 def test_native_trigger_other_than_sentinel_is_rejected(tmp_path):
