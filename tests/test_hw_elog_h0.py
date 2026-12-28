@@ -14,8 +14,8 @@ spec.loader.exec_module(hw)
 
 
 @pytest.fixture
-def demo(monkeypatch):
-    group = hw.InstrumentGroup.demo(frames=1, slots=hw.execute.DEMO_SLOTS)
+def demo(monkeypatch, request):
+    group = hw.InstrumentGroup.demo(frames=1, slots=getattr(request, "param", hw.execute.DEMO_SLOTS))
     monkeypatch.setattr(hw.InstrumentGroup, "demo", lambda **kwargs: group)
     monkeypatch.setattr(group, "close", lambda: None)
     monkeypatch.setattr(hw.execute, "connect_group", lambda *a, **k: pytest.fail("no hardware"))
@@ -430,3 +430,149 @@ def test_coupling_rejected_before_trial_writes(check, reply, tmp_path, demo, mon
     with pytest.raises(hw.execute.PlanRejected, match="CH1.*coupl"):
         hw.main([check, "--demo", "--yes", "--out", str(tmp_path)])
     assert writes == []
+
+
+def run_arb(tmp_path):
+    return hw.main(["elog_arb", "--demo", "--yes", "--out", str(tmp_path)])
+
+
+def arb_summaries(tmp_path):
+    return [r for r in read_rows(next(tmp_path.glob("elog_arb*.csv"))) if r["kind"] == "summary"]
+
+
+@pytest.mark.parametrize("demo, command", [
+    (("N6781A", "N6752A", "N6752A", "N6752A"), "CURR:LIM 0.1,(@1)"),
+    (hw.execute.DEMO_SLOTS, "CURR 0.1,(@1)"),
+], indirect=["demo"])
+def test_arb_current_limit_header_follows_smu(demo, command, tmp_path, monkeypatch):
+    _, transport = demo
+    original = transport.write
+
+    def write(cmd):
+        if cmd.startswith("CURR:LIM "):  # core/fake.py does not model the SMU limit
+            transport.command_log.append(cmd)
+            return
+        original(cmd)
+
+    monkeypatch.setattr(transport, "write", write)
+    assert run_arb(tmp_path) == 0
+    assert command in transport.command_log
+    assert [c for c in transport.command_log if c.startswith("CURR") and "?" not in c] == [command]
+    assert all(not r["errors"] for r in arb_summaries(tmp_path))
+
+
+def test_arb_source_falls_back_to_frame_wide_on_e0209(tmp_path, demo, monkeypatch):
+    _, transport = demo
+    original = transport.write
+
+    def write(command):
+        # E.02.09: the channel list is refused, the frame-wide form accepted (the fake models F.1.1.0).
+        if command.startswith("TRIG:ARB:SOUR IMM"):
+            transport.command_log.append(command)
+            if "(@" in command:
+                transport.errors.append((-108, "Parameter not allowed"))
+            return
+        original(command)
+
+    monkeypatch.setattr(transport, "write", write)
+    assert run_arb(tmp_path) == 0
+    assert "TRIG:ARB:SOUR IMM" in transport.command_log
+    assert all(not r["errors"] for r in arb_summaries(tmp_path))
+
+
+def test_arb_teardown_reads_back_output(tmp_path, demo):
+    _, transport = demo
+    assert run_arb(tmp_path) == 0
+    log = transport.command_log
+    off = max(i for i, c in enumerate(log) if c == "OUTP OFF,(@1)")
+    assert "OUTP? (@1)" in log[off:]
+
+
+@pytest.mark.parametrize("failure", ["ignored_off", "unreadable"])
+def test_unconfirmed_off_returns_nonzero(failure, tmp_path, demo, monkeypatch, capsys):
+    group, transport = demo
+    original_write, original_query = transport.write, transport.query
+    energised = False
+
+    def write(command):
+        nonlocal energised
+        energised |= command.startswith("OUTP ON")
+        if failure == "ignored_off" and command.startswith("OUTP OFF"):
+            return
+        original_write(command)
+
+    def query(command):
+        if failure == "unreadable" and energised and command.startswith("OUTP?"):
+            raise TimeoutError("no reply")
+        return original_query(command)
+
+    monkeypatch.setattr(transport, "write", write)
+    monkeypatch.setattr(transport, "query", query)
+    assert run_arb(tmp_path) == 1
+    assert "NOT confirmed off" in capsys.readouterr().err
+    assert "not confirmed off" in arb_summaries(tmp_path)[-1]["errors"]
+
+
+def break_error_queue_after(transport, monkeypatch, trigger, failure):
+    """Fail on *trigger*, after which SYST:ERR? is unreadable too."""
+    original_write, original_query = transport.write, transport.query
+    broken = False
+
+    def write(command):
+        nonlocal broken
+        if command.startswith(trigger):
+            broken = True
+            raise failure
+        original_write(command)
+
+    def query(command):
+        if broken and command == "SYST:ERR?":
+            raise TimeoutError("secondary read failure")
+        return original_query(command)
+
+    monkeypatch.setattr(transport, "write", write)
+    monkeypatch.setattr(transport, "query", query)
+
+
+def test_secondary_error_read_does_not_mask_original(tmp_path, demo, monkeypatch):
+    group, transport = demo
+    break_error_queue_after(transport, monkeypatch, "INIT:TRAN", RuntimeError("original failure"))
+    assert run_arb(tmp_path) == 0
+    errors = arb_summaries(tmp_path)[-1]["errors"]
+    assert "original failure" in errors and "secondary read failure" in errors
+    assert not any(group.output_state([1]).values())
+
+
+def test_secondary_error_read_does_not_replace_interrupt(tmp_path, demo, monkeypatch):
+    group, transport = demo
+    break_error_queue_after(transport, monkeypatch, "INIT:TRAN", KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        run_arb(tmp_path)
+    assert "OUTP OFF,(@1)" in transport.command_log
+    assert not any(group.output_state([1]).values())
+
+
+def test_secondary_error_read_after_fetch_failure_does_not_crash(tmp_path, demo, monkeypatch):
+    _, transport = demo
+    original_query, original_binary = transport.query, transport.query_binary
+    broken = False
+
+    def binary(command):
+        nonlocal broken
+        if command.startswith("FETC:ELOG?"):
+            broken = True
+            return b"broken block"
+        return original_binary(command)
+
+    def query(command):
+        if broken and command == "SYST:ERR?":
+            raise TimeoutError("secondary read failure")
+        return original_query(command)
+
+    monkeypatch.setattr(transport, "query_binary", binary)
+    monkeypatch.setattr(transport, "query", query)
+    assert hw.main(["firstread", "--demo", "--out", str(tmp_path)]) == 0
+    rows = read_rows(next(tmp_path.glob("firstread*.csv")))
+    summaries = [r for r in rows if r["kind"] == "summary"]
+    assert len(summaries) == 2  # both trials completed and were recorded
+    assert all("could not read error queue: secondary read failure" in r["errors"] for r in summaries)

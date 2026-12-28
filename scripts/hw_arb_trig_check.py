@@ -5,7 +5,9 @@ Examples (from an uninstalled checkout):
   python scripts/hw_arb_trig_check.py seqnum --demo --yes
   python scripts/hw_arb_trig_check.py ext
 
-Only bus_delay/residual_bus enable an output (0..1 V, 0.1 A limit). Only slew
+Only bus_delay/residual_bus enable an output (0..1 V, 0.1 A limit); they first
+refuse, without writes, a load module, an SMU outside voltage-priority supply
+mode or a non-zero OUTP:DEL:RISE. Only slew
 sends *RST, requiring --allow-reset AND consent; all skips slew without that
 flag. Non-power checks refuse already-enabled outputs without changing them.
 Settings and sequence memory are changed, not restored, except ARB trigger
@@ -498,6 +500,17 @@ CHECKS = {"arbsrc": arbsrc, "bus_delay": bus_delay, "residual_bus": residual_bus
 POWER_CHECKS = {"bus_delay", "residual_bus"}
 
 
+def require_power_safe(group, channel):
+    """Read-only refusals, as in execute.py, before a power check writes anything."""
+    functions = [ChannelFunction(channel=channel)]
+    capability = group.instruments[0].capabilities[channel]
+    if capability.is_load:
+        raise execute.PlanRejected(f"CH{channel} ({capability.model}): "
+                                   "electronic-load modules cannot be used as supply channels")
+    execute._check_smu_mode(group, functions)
+    execute._check_rise_delay(group, functions)
+
+
 def require_outputs_off(check):
     """Refuse non-power probes before cleanup or any other setting write."""
     for channel in check.group.instruments[0].populated_channels:
@@ -557,6 +570,8 @@ def main(argv=None):
         if args.channel not in group.instruments[0].populated_channels:
             raise ValueError(f"CH{args.channel} is not populated")
         execute._check_coupling(group, [ChannelFunction(channel=args.channel)])
+        if power:
+            require_power_safe(group, args.channel)
         for name in names:
             check = Check(group, args.channel, args.out, name, args.demo)
             try:

@@ -92,8 +92,8 @@ def write_csv(path, header, rows):
         writer.writerows(rows)
 
 
-def function(channel, levels, count=1):
-    return ChannelFunction(channel=channel, voltage=levels[0], output_on=True,
+def function(channel, levels, count=1, current=0.1):
+    return ChannelFunction(channel=channel, voltage=levels[0], current=current, output_on=True,
                            arb_enabled=True, spec=ArbSpec(
                                channel=channel, waveform=ConstantDwellArb(levels=list(levels), dwell=DWELL),
                                count=count, terminate_last=True))
@@ -280,27 +280,40 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     group = (InstrumentGroup.demo(frames=1, slots=execute.DEMO_SLOTS) if args.demo
              else execute.connect_group([args.resource]))
+    names = list(CHECKS) if args.check == "all" else [args.check]
+    consented = False
     try:
-        execute.outputs_off(group)
+        if "align" in names:
+            missing = [ch for ch in range(1, 5) if ch not in group.populated_channels]
+            if missing:
+                print(f"align: 需要 CH1..CH4，缺少 {', '.join(f'CH{ch}' for ch in missing)}；"
+                      "未寫入任何設定（其他檢查請個別執行）")
+                return 1
         if args.demo:
             print("DEMO: simulator capture is not hardware measurement; numbers do not establish acceptance")
-        for name in CHECKS if args.check == "all" else [args.check]:
-            if name != "transfer":
-                channels = "CH1..CH4" if name == "align" else "CH1"
-                voltage = "1..3 V (offset 2 V, amplitude 1 V)" if name == "sinebw" else "0..1 V"
-                print(f"{name}: 將施加 {voltage} 至 {channels}")
-                if name == "sinebw" and not args.demo:
-                    print("請接上實際負載")
-                if not args.demo and not args.yes and input("輸入 y 繼續：").strip().lower() != "y":
-                    print("已取消")
-                    return 1
+        # Every prompt comes before the first write, so cancelling leaves the instrument untouched.
+        for name in names:
+            if name == "transfer":
+                continue
+            channels = "CH1..CH4" if name == "align" else "CH1"
+            voltage = "1..3 V (offset 2 V, amplitude 1 V)" if name == "sinebw" else "0..1 V"
+            print(f"{name}: 將施加 {voltage} 至 {channels}，限流 0.1 A（開始前會關閉整台儀器的輸出）")
+            if name == "sinebw" and not args.demo:
+                print("請接上實際負載")
+            if not args.demo and not args.yes and input("輸入 y 繼續：").strip().lower() != "y":
+                print("已取消")
+                return 1
+        consented = True
+        execute.outputs_off(group)
+        for name in names:
             try:
                 CHECKS[name](group, args.out)
             finally:
                 execute.outputs_off(group)
     finally:
         try:
-            execute.outputs_off(group)
+            if consented:
+                execute.outputs_off(group)
         finally:
             group.close()
     return 0
