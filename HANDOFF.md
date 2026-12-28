@@ -2,7 +2,7 @@
 
 多台 N6705C 的**上電時序**工具。讀 CSV 表（每通道：延遲、低/高電壓、上升/維持/下降時間），在多台主機上依表上電。設計兩台（8 通道），程式不限台數。
 
-最後更新：2026-12-12　`main` 3276de6（PR #64 之後）；**開輸出前檢查在 PR #65（`fix/preoutput-checks`，未合併，卡 `EMUL?` 實機驗證，§0.1）**。pytest 1854 過／7 跳過（PR #65 分支）；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
+最後更新：2026-12-28　`main` 3276de6（PR #64 之後）。**兩個未合併的堆疊 PR**：#65（`fix/preoutput-checks`，卡 `EMUL?` 實機驗證 G0）→ #66（`fix/review-followups`，base 是 #65，已完成 Wave 0 W0-N1 並通過 Claude Opus High 驗收）。pytest 1882 過／7 跳過（#66 分支）；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
 
 | 區塊 | 狀態 |
 |---|---|
@@ -24,9 +24,20 @@
 5. `hw_arb_results/`、`hw_list_results/` 是實機輸出資料夾，不要 commit。
 6. 新工作一律從 `main` 開。本機 `test/record-enabled` 分支已無用（旗標已在 main 開啟），可刪（等使用者同意）。
 
-## 0.1 進行中：`fix/preoutput-checks`（2026-12-12）
+## 0.1 進行中：PR #65 → #66（2026-12-28）
 
-Opus＋Codex astra 全專案審查後修 4 項開輸出前的安全問題；本檔的壓縮改版（原在 `docs/handoff-compress` 53e9696）也併在這個工作樹。**全部未 commit。**
+**接手順序**：① 跑下方 `EMUL?`／`FUNC?` 實機查詢（G0）→ ② 合併 #65 → ③ #66 的 base 改成 `main` 後合併 → ④ 依 `docs/review-remediation-plan.md` 進入 Wave 1–3（整合 §5 T5／T6／T9）。合併要等使用者明說。
+
+### #66（`fix/review-followups`，僅模擬器驗證）
+
+- **W0-N1（2026-12-28，Claude Opus High 驗收 PASS）**：`execute._fetch` 改用 `parse_definite_block`，加入 `check_errors`、尾端多餘區塊／雜訊拒絕與樣本點數（`CAPTURE_POINTS`）檢查；`hw_list_check.align_capture` 暫設並保證復原 `CAPTURE_POINTS`（預留 `stop=None`）。
+- 擷取讀回失敗一律關輸出（含 `hold_dc`／`hold_last`），已讀通道保留並停止後續通道讀取，GUI 警告。
+- 逐通道查詢回覆數量不符改 raise；DLOG 下載失敗訊息帶遠端路徑；E36441A restore 失敗顯示警告。
+- 2026-12-14 全專案審查（Codex astra＋Opus 對辯）無 CRITICAL；跨程序互斥列已知限制（§5）。**2026-12-28 使用者裁決**：LOD 邊界峰值暫不修改（`compute_stats` 與放大原始點均精確）；E36441A `OUTP:DEL:RISE?` 先於 `hw_e36441a_check.py` 實機探測、暫不硬性拒絕；根目錄 `報告分析升級版/` 維持不動。
+
+### #65（`fix/preoutput-checks`）
+
+開輸出前的 4 項安全檢查：
 
 - SMU 通道：`FUNC?` 須為 `VOLT`、`EMUL?` 須為 `PS4Q／PS2Q／PS1Q`，否則拒絕。
 - 計畫通道 `OUTP?` 須為 0（N6705C、E36441A）；`hold_dc` 後要先「全部關閉」才能再執行。
