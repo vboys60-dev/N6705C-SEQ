@@ -96,6 +96,118 @@ def record(session, sink=lambda chunk: None, **kwargs):
     return elog.ElogRecorder(session, sink, interval=0.001, **kwargs)
 
 
+@pytest.mark.parametrize("parameter", ["period", "voltage_range", "current_range"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_config_rejects_nonfinite_numeric_parameters(parameter, value):
+    config = elog.ElogConfig([1], **{parameter: value})
+    with pytest.raises(ValueError, match=rf"{parameter}.*finite"):
+        config.validate()
+
+
+@pytest.mark.parametrize("channels", [[1, 1], [1, 2, 1]])
+def test_config_rejects_duplicate_channels(channels):
+    with pytest.raises(ValueError, match="duplicate channel"):
+        elog.ElogConfig(channels).validate()
+
+
+def test_config_accepts_finite_parameters_and_distinct_channels():
+    config = elog.ElogConfig([2, 1], period=0.01, voltage_range=20.0, current_range=0.1)
+    config.validate()
+    assert config.channels == [2, 1]
+
+
+@pytest.mark.parametrize("source", elog.VALID_TRIGGER_SOURCES)
+def test_config_stores_normalized_trigger_source(source):
+    config = elog.ElogConfig([1], trigger_source=f" \t{source.lower()}\n ")
+    config.validate()
+    assert config.trigger_source == source
+
+
+@pytest.mark.parametrize("source", ["  ", " invalid "])
+def test_config_rejects_invalid_padded_trigger_source(source):
+    with pytest.raises(ValueError, match="invalid trigger source"):
+        elog.ElogConfig([1], trigger_source=source).validate()
+
+
+@pytest.mark.parametrize("source", elog.VALID_TRIGGER_SOURCES)
+def test_padded_trigger_source_is_emitted_and_fired_consistently(rig, source):
+    session, io, _ = rig
+    session.stop()
+    session.config.trigger_source = f" \t{source.lower()} "
+    io.exchanges.clear()
+    session.configure()
+    session.start()
+    wire = commands(io)
+    assert f"TRIG:ELOG:SOUR {source},(@1)" in wire
+    assert ("TRIG:ELOG (@1)" in wire) is (source == "BUS")
+    assert session.state is elog.ElogState.RUNNING
+
+
+@pytest.mark.parametrize("partial_response", [False, True])
+def test_arm_after_stopped_resets_run_state_and_channel_alignment(monkeypatch, partial_response):
+    clock = [1.0]
+    monkeypatch.setattr(elog, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("n6705c.core.fake.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    inst = N6705C.demo(slots=("N6781A", "N6781A"))
+    try:
+        io = FaultIO(inst.session._transport)
+        inst.session._transport = io
+        session = elog.ElogSession(inst, elog.ElogConfig([1, 2], period=0.01))
+        session.configure()
+        session.start()
+        clock[0] += 11.0
+        io.actions.append(block(3) + b"," + block(1))
+        first = session.fetch()
+        assert first.start_index == 0 and first.n_records == 1
+        assert session._next_index == 1
+        np.testing.assert_array_equal(session._pending[1][0], [[2, 3], [4, 5]])
+        assert session._pending[2] == []
+        assert session.stats.records_received == session.stats.fetches == 1
+        assert session.stats.overflow_detected
+        assert session.stats.worst_backlog > session.stats.buffer_capacity
+        if partial_response:
+            io.actions.append(block(2)[:-3])
+            with pytest.raises(ValueError, match="truncated payload"):
+                session.fetch()
+        session.stop()
+        previous_stats = session.stats
+        assert previous_stats.elapsed == 11.0
+        assert session.trigger_time_utc is not None
+
+        session.arm()
+        assert session.state is elog.ElogState.INITIATED
+        assert session._next_index == 0
+        assert session._pending == {1: [], 2: []}
+        assert session.stats == elog.ElogStats(period=session.actual_period)
+        assert session.stats is not previous_stats
+        assert session.elapsed == 0.0
+        assert session._t0 == session._last_fetch == 0.0
+        assert session.trigger_time_utc is None
+
+        session.fire()
+        clock[0] += 2.5 * session.actual_period
+        io.actions.append(block(2) + b"," + block(2))
+        second = session.fetch()
+        assert second.start_index == 0 and second.n_records == 2
+        for channel in [1, 2]:
+            np.testing.assert_array_equal(second.data[channel], [[0, 1], [2, 3]])
+        np.testing.assert_allclose(second.times(), [0, session.actual_period])
+        clock[0] += session.actual_period
+        io.actions.append(block(1) + b"," + block(1))
+        third = session.fetch()
+        assert third.start_index == 2 and third.n_records == 1
+        for channel in [1, 2]:
+            np.testing.assert_array_equal(third.data[channel], [[0, 1]])
+        np.testing.assert_allclose(third.times(), [2 * session.actual_period])
+        assert session._pending == {1: [], 2: []}
+        assert session.stats.records_received == 3
+        assert session.stats.fetches == 2
+        assert not session.stats.overflow_detected
+        assert previous_stats.records_received == previous_stats.fetches == 1
+    finally:
+        inst.close()
+
+
 def test_sink_failure_keeps_cause_and_aborts_on_calling_thread_even_if_abort_fails(rig):
     session, io, _ = rig
     io.actions.append(block(1))
