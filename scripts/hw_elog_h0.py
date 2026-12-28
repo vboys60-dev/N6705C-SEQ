@@ -54,9 +54,8 @@ class ProbeIO:
     Keep original wire length/empty-block evidence, including on parser failure.
     """
 
-    def __init__(self, session, *, demo=False):
+    def __init__(self, session):
         self.base = session
-        self.demo = demo
         self.ascii = False
         self.errors = []
         self.notes = []
@@ -72,6 +71,13 @@ class ProbeIO:
         self.errors.extend(str(e) for e in errors)
         return errors
 
+    def drain_errors(self):
+        """Best-effort drain for except blocks: must never replace the original exception."""
+        try:
+            self.read_errors()
+        except Exception as exc:
+            self.errors.append(f"could not read error queue: {exc}")
+
     def check_errors(self, context=""):
         errors = self.read_errors()
         fatal = [e for e in errors if not (e.code == 310 and "RANG:AUTO ON" in context)]
@@ -83,11 +89,6 @@ class ProbeIO:
             raise RuntimeError(f"{context}: " + "; ".join(str(e) for e in fatal))
 
     def write(self, command):
-        # Wave-0 fake has no TRIG:ARB:SOUR handler. The simulator's IMM
-        # transient semantics suffice for plumbing; do not change core/fake.py.
-        if self.demo and command.startswith("TRIG:ARB:SOUR "):
-            self.notes.append("DEMO only: TRIG:ARB:SOUR IMM not modelled")
-            return
         if command.startswith("TRIG:ELOG "):
             self.trigger_started_at = time.monotonic()
         self.base.write(command)
@@ -192,7 +193,7 @@ def trial_status(row, check, variant):
 
 
 def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
-    io = ProbeIO(inst.session, demo=demo)
+    io = ProbeIO(inst.session)
     elog = FixedFetch(SimpleNamespace(session=io), ElogConfig(
         channels=cfg["channels"], period=cfg["period"]), cfg["maxrecords"])
     common = dict(check=check, variant=variant, profile=cfg["profile"],
@@ -232,7 +233,7 @@ def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
             failure = str(exc)
             failures.append(failure)
             # Transport/parser errors must drain the queue too.
-            io.read_errors()
+            io.drain_errors()
         anomaly = backlog > 2 * math.ceil(INTERVAL / elog.actual_period) and (
             count == 0 or io.empty_blocks > 0)
         empty_backlog += int(anomaly)
@@ -255,9 +256,12 @@ def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
         if cfg["arb"]:
             spec = ArbSpec(CH, ConstantDwellArb(levels=[0.0, 1.0], dwell=0.1), count="INF")
             spec.validate()
-            for command in [f"VOLT 0,(@{CH})", f"CURR 0.1,(@{CH})", *configure_commands(spec),
-                            f"TRIG:ARB:SOUR IMM,(@{CH})", f"TRIG:TRAN:SOUR IMM,(@{CH})"]:
+            # SMUs reject CURR (+315, voltage priority); their limit is CURR:LIM (as in execute._apply_levels).
+            limit = "CURR:LIM" if inst.capabilities[CH].is_smu else "CURR"
+            for command in [f"VOLT 0,(@{CH})", f"{limit} 0.1,(@{CH})", *configure_commands(spec)]:
                 io.write(command)
+            execute._set_arb_source_imm(inst, [CH])  # E.02.09 takes no channel list
+            io.write(f"TRIG:TRAN:SOUR IMM,(@{CH})")
         elog.start()
         startup_delay = max(0, time.monotonic() - io.trigger_started_at)
         if cfg["arb"]:
@@ -300,7 +304,7 @@ def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
                 break
     except BaseException as exc:
         problem = str(exc)
-        io.read_errors()
+        io.drain_errors()
         if not isinstance(exc, Exception):
             raise
     finally:
@@ -315,6 +319,17 @@ def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
                 io.write(command)
             except Exception as exc:
                 problem += f"; cleanup {command}: {exc}"
+        output_off = True
+        if check == "elog_arb":
+            try:
+                state = io.query(f"OUTP? (@{CH})").strip()
+                output_off = float(state) == 0
+            except Exception as exc:
+                state, output_off = f"unreadable: {exc}", False
+            if not output_off:
+                problem += f"; output not confirmed off (OUTP? {state})"
+                print(f"WARNING: CH{CH} output NOT confirmed off (OUTP? {state}); check the instrument now",
+                      file=sys.stderr)
         elapsed = cutoff if cutoff is not None else max(0, elog.elapsed)
         row = dict(common, kind="summary", period_s=elog.actual_period,
                    elapsed_s=elapsed, records_produced=int(elapsed / elog.actual_period),
@@ -333,6 +348,7 @@ def run_trial(inst, check, variant, cfg, writer, *, demo, transport, idn):
                               "discard direction INCONCLUSIVE (no sample timestamps/marker)")
         writer.writerow(row)
         print(f"{check}/{variant}: {row['status']} — {row['detail']}")
+    row["output_off"] = output_off  # after writerow: not a CSV column
     return row
 
 
@@ -451,9 +467,11 @@ def main(argv=None):
                 writer = csv.DictWriter(stream, COLUMNS)
                 writer.writeheader()
                 for variant, cfg in trials(check, args.seconds, args.demo):
-                    run_trial(inst, check, variant, cfg, writer,
-                              demo=args.demo, transport=link, idn=idn)
+                    row = run_trial(inst, check, variant, cfg, writer,
+                                    demo=args.demo, transport=link, idn=idn)
                     stream.flush()
+                    if not row["output_off"]:
+                        return 1  # no further probes on an unconfirmed-off output
             print(f"{check}: CSV {path}")
     finally:
         group.close()

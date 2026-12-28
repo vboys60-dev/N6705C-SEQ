@@ -59,6 +59,10 @@ class ArbTransportStub:
         self.error_at = {}
         self.bad_capture = None
         self.resets = 0
+        self.model = "N6752A"
+        self.priority = "VOLT"
+        self.emulation = "PS4Q"
+        self.rise_delay = "0"
 
     @property
     def arb_source(self):
@@ -137,7 +141,7 @@ class ArbTransportStub:
             self.tran_source = "BUS"
             self.output = dict.fromkeys(range(1, 5), False)
         elif command in ("FORM REAL", "FORM:BORD SWAP") or command.startswith((
-            "VOLT:MODE ", "VOLT ", "CURR ", "ARB:FUNC:TYPE ", "ARB:FUNC:SHAP ",
+            "VOLT:MODE ", "VOLT ", "CURR ", "CURR:LIM ", "ARB:FUNC:TYPE ", "ARB:FUNC:SHAP ",
             "ARB:VOLT:CDW ", "ARB:VOLT:CDW:DWEL ", "ARB:COUN ", "ARB:TERM:LAST ",
             "SENS:FUNC:VOLT ", "SENS:SWE:OFFS:POIN ", "TRIG:ACQ:SOUR ",
         )):
@@ -156,11 +160,17 @@ class ArbTransportStub:
             return "Keysight,N6705C,TEST,F.1.1.0"
         if command == "SYST:CHAN:COUN?":
             return "4"
-        for prefix, value in (("SYST:CHAN:MOD?", "N6752A"), ("SYST:CHAN:SER?", "STUB"),
+        for prefix, value in (("SYST:CHAN:MOD?", self.model), ("SYST:CHAN:SER?", "STUB"),
                               ("SYST:CHAN:OPT?", ""), ("VOLT:RANG? MAX", "50"),
                               ("CURR:RANG? MAX", "10")):
             if command.startswith(prefix):
                 return value
+        if command.startswith("FUNC?"):
+            return self.priority
+        if command.startswith("EMUL?"):
+            return self.emulation
+        if command.startswith("OUTP:DEL:RISE?"):
+            return self.rise_delay
         if command.startswith("OUTP?"):
             return str(int(self.output[self.channel(command)]))
         if command.startswith("TRIG:ARB:SOUR?"):
@@ -814,3 +824,41 @@ def test_coupling_rejected_before_cleanup_or_any_write(rig, tmp_path, monkeypatc
     with pytest.raises(hw.execute.PlanRejected, match="CH1.*coupl"):
         run("bus_delay", tmp_path)
     assert writes == []
+
+
+def rig_with(monkeypatch, **settings):
+    """Like ``rig``, but the module model must be set before the group probes it."""
+    clock = Clock()
+    monkeypatch.setattr(hw.time, "sleep", clock.sleep)
+    monkeypatch.setattr(hw.time, "monotonic", clock.monotonic)
+    transport = ArbTransportStub(clock)
+    vars(transport).update(settings)
+    group = hw.InstrumentGroup.from_transports([transport])
+    monkeypatch.setattr(hw.execute, "connect_group", lambda resources: group)
+    transport.calls.clear()
+    return transport
+
+
+@pytest.mark.parametrize("name", ["bus_delay", "residual_bus", "all"])
+@pytest.mark.parametrize("settings, match", [
+    ({"model": "N6791A"}, "electronic-load"),
+    ({"model": "N6792A"}, "electronic-load"),
+    ({"model": "N6781A", "priority": "CURR"}, "FUNC"),
+    ({"model": "N6781A", "emulation": "BATT"}, "EMUL"),
+    ({"rise_delay": "0.5"}, "rise delay"),
+])
+def test_power_checks_refuse_unsafe_state_without_writes(name, settings, match, tmp_path, monkeypatch):
+    transport = rig_with(monkeypatch, **settings)
+    with pytest.raises(hw.execute.PlanRejected, match=match):
+        run(name, tmp_path)
+    assert all("?" in c for c in commands(transport))
+    assert transport.closed
+
+
+def test_power_check_accepts_smu_in_voltage_priority(tmp_path, monkeypatch):
+    transport = rig_with(monkeypatch, model="N6781A")
+    assert run("bus_delay", tmp_path) == 0
+    sent = commands(transport)
+    for command in ("FUNC? (@1)", "EMUL? (@1)", "OUTP:DEL:RISE? (@1)"):
+        assert sent.index(command) < sent.index("OUTP ON,(@1)")
+    assert "CURR:LIM 0.1,(@1)" in sent

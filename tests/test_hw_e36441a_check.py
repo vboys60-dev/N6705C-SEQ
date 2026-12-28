@@ -97,10 +97,13 @@ def main_session(monkeypatch):
             self.answers = {"*IDN?": "Keysight,E36441A,serial,version", "OUTP? (@1)": "0"}
             self.writes = []
             self.queries = []
+            self.log = []
+            self.error_batches = []
             self.closed = False
 
         def query(self, cmd):
             self.queries.append(cmd)
+            self.log.append(cmd)
             answer = self.answers[cmd]
             if isinstance(answer, Exception):
                 raise answer
@@ -108,11 +111,13 @@ def main_session(monkeypatch):
 
         def write(self, cmd):
             self.writes.append(cmd)
+            self.log.append(cmd)
 
         write_checked = write
 
         def read_errors(self):
-            return []
+            self.log.append("read_errors")
+            return self.error_batches.pop(0) if self.error_batches else []
 
         def close(self):
             self.closed = True
@@ -175,3 +180,61 @@ def test_main_check_error_still_raises_and_warns(main_session, monkeypatch, caps
         hw.main(["--resource", "fake", "--yes", "--only", "1"])
     assert "NOT confirmed off" in capsys.readouterr().err
     assert main_session.closed
+
+
+@pytest.mark.parametrize("argv", [
+    ["--v-low", "nan"], ["--v-high", "inf"], ["--current", "nan"],
+    ["--rise", "nan"], ["--rise", "inf"], ["--hold", "nan"], ["--hold", "inf"],
+    ["--v-high", "32", "--current", "6"], ["--v-high", "16.1", "--current", "10"],
+])
+def test_bad_or_over_power_arguments_rejected_before_connecting(argv, monkeypatch):
+    monkeypatch.setattr(hw, "VisaTransport", lambda *a: pytest.fail("must reject first"))
+    with pytest.raises(SystemExit):
+        hw.main(["--resource", "fake", "--yes", *argv])
+
+
+def test_exactly_160_w_is_allowed(main_session, monkeypatch):
+    monkeypatch.setitem(hw.CHECKS, 1, lambda *args: "PASS")
+    assert hw.main(["--resource", "fake", "--yes", "--only", "1",
+                    "--v-high", "16", "--current", "10"]) == 0
+
+
+def test_rise_delay_probe_prints_reply_before_reset(main_session, monkeypatch, capsys):
+    main_session.answers["OUTP:DEL:RISE? (@1)"] = "+5.00000E-01\n"
+    monkeypatch.setitem(hw.CHECKS, 1, lambda *args: "PASS")
+
+    assert hw.main(["--resource", "fake", "--yes", "--only", "1"]) == 0
+    assert "OUTP:DEL:RISE? (@1) -> '+5.00000E-01'" in capsys.readouterr().out
+    assert main_session.log.index("OUTP:DEL:RISE? (@1)") < main_session.log.index("*RST")
+    assert not any("DEL" in c for c in main_session.writes)
+
+
+def test_unsupported_rise_delay_probe_does_not_fail_and_drains_queue(main_session, monkeypatch, capsys):
+    main_session.answers["OUTP:DEL:RISE? (@1)"] = TimeoutError("no reply")
+    main_session.error_batches = [['-222,"stale"'], ['-113,"Undefined header"']]
+    monkeypatch.setitem(hw.CHECKS, 1, lambda *args: "PASS")
+
+    assert hw.main(["--resource", "fake", "--yes", "--only", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "stale" in output and "no reply" in output and "-113" in output
+    assert not main_session.error_batches
+    log = main_session.log
+    probe = log.index("OUTP:DEL:RISE? (@1)")
+    assert log[probe - 1] == log[probe + 1] == "read_errors"
+
+
+def test_unreadable_error_queue_during_probe_does_not_fail(main_session, monkeypatch, capsys):
+    original = main_session.read_errors
+    calls = []
+
+    def read_errors():
+        calls.append(None)
+        if len(calls) <= 2:  # both reads belonging to the probe
+            raise TimeoutError("queue unreadable")
+        return original()
+
+    monkeypatch.setattr(main_session, "read_errors", read_errors)
+    monkeypatch.setitem(hw.CHECKS, 1, lambda *args: "PASS")
+
+    assert hw.main(["--resource", "fake", "--yes", "--only", "1"]) == 0
+    assert "queue unreadable" in capsys.readouterr().out

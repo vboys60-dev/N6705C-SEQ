@@ -282,3 +282,51 @@ def test_align_selects_nearest_edge_within_window(tmp_path, monkeypatch):
         assert float(row["t1_s"]) == pytest.approx(0.0051)
         assert float(row["t256_s"]) == pytest.approx(255 * period + 0.0051)
         assert float(row["rel_drift_dwell"]) == pytest.approx(0)
+
+
+def writes(group):
+    return [c for c in group.instruments[0].session._transport.command_log if "?" not in c]
+
+
+def test_function_sets_safe_current_limit():
+    assert hw.function(1, [0, 1, 0]).current == 0.1
+    assert hw.function(1, [0, 1, 0], current=0.05).current == 0.05
+
+
+def test_capture_run_programs_current_limit_before_output_on(monkeypatch):
+    monkeypatch.setattr(hw.execute, "CAPTURE_POINTS", 6000)
+    group = hw.InstrumentGroup.demo(frames=1, slots=hw.execute.DEMO_SLOTS)
+    try:
+        hw.capture_run(group, [hw.function(1, [0, 1, 0])])
+        sent = writes(group)
+        assert sent.index("CURR 0.1,(@1)") < sent.index("OUTP ON,(@1)")
+    finally:
+        group.close()
+
+
+@pytest.mark.parametrize("check, answers", [
+    ("seam", ["n"]), ("align", ["n"]), ("sinebw", ["n"]), ("all", ["n"]), ("all", ["y", "y", "n"]),
+])
+def test_cancel_at_prompt_writes_nothing(check, answers, tmp_path, monkeypatch):
+    group = hw.InstrumentGroup.demo(frames=1, slots=hw.execute.DEMO_SLOTS)
+    monkeypatch.setattr(hw.execute, "connect_group", lambda resources: group)
+    replies = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda *args: next(replies))
+    try:
+        assert hw.main([check, "--resource", "STUB", "--out", str(tmp_path)]) == 1
+        assert writes(group) == []
+    finally:
+        group.close()
+
+
+@pytest.mark.parametrize("check", ["align", "all"])
+def test_align_requires_all_four_channels(check, tmp_path, monkeypatch, capsys):
+    group = hw.InstrumentGroup.demo(frames=1, slots=("N6752A", "", "N6752A", ""))
+    monkeypatch.setattr(hw.execute, "connect_group", lambda resources: group)
+    monkeypatch.setattr("builtins.input", lambda *args: pytest.fail("must refuse before prompting"))
+    try:
+        assert hw.main([check, "--resource", "STUB", "--yes", "--out", str(tmp_path)]) == 1
+        assert writes(group) == []
+        assert "CH2, CH4" in capsys.readouterr().out
+    finally:
+        group.close()

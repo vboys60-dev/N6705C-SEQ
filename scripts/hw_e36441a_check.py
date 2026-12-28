@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import statistics
 import sys
 import time
@@ -21,6 +22,7 @@ from n6705c.core.session import Session
 from n6705c.core.transport import VisaTransport
 
 V_MAX, I_MAX = 32.0, 10.0  # E36441A channel limits used for argument validation
+P_MAX = 160.0              # W; V_MAX and I_MAX are not available together
 DWELL_MIN = 0.01           # LIST:DWEL range starts at 10 ms
 LOW_DWELL = 0.5            # dwell of the trailing low step in checks 2 and 3
 ABS_TOL = 0.005            # fixed timing tolerance (s) added to one sample interval
@@ -230,11 +232,33 @@ def write_csv(path, header, rows):
         writer.writerows(rows)
 
 
+def probe_rise_delay(session, ch):
+    """Read-only OUTP:DEL:RISE? probe: report what the unit answers, never fail the run."""
+    command = f"OUTP:DEL:RISE? (@{ch})"
+
+    def drain():
+        try:
+            return [str(e) for e in session.read_errors()] or "empty"
+        except Exception as exc:
+            return f"unreadable ({exc})"
+
+    stale = drain()  # do not blame older errors on the probe
+    try:
+        reply = session.query(command).strip()
+    except Exception as exc:
+        reply = f"no reply ({exc})"
+    print(f"probe: {command} -> {reply!r}; error queue before: {stale}, after: {drain()}")
+
+
 def validate(args):
+    if not all(map(math.isfinite, (args.v_low, args.v_high, args.current, args.rise, args.hold))):
+        raise SystemExit("--v-low, --v-high, --current, --rise and --hold must be finite")
     if not 0 <= args.v_low < args.v_high <= V_MAX:
         raise SystemExit(f"need 0 <= v-low < v-high <= {V_MAX:g} V")
     if not 0 <= args.current <= I_MAX:
         raise SystemExit(f"--current must be within 0..{I_MAX:g} A")
+    if max(args.v_low, args.v_high) * args.current > P_MAX:
+        raise SystemExit(f"v-high x current must not exceed {P_MAX:g} W")
     if args.rise <= 0 or args.hold <= 0 or args.rise + args.hold <= DWELL_MIN:
         raise SystemExit("--rise and --hold must be > 0 and rise + hold > 10 ms")
 
@@ -271,6 +295,7 @@ def main(argv=None):
         if not args.yes and input("輸入 y 繼續：").strip().lower() != "y":
             print("已取消")
             return 1
+        probe_rise_delay(session, ch)  # before *RST, which would reset the delay
         touched = True
         session.write_checked("*RST")
         for n in names:
