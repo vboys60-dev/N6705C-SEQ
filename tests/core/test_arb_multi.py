@@ -6,7 +6,7 @@ The transport models partial I/O only; it is not ARB trigger hardware evidence.
 import pytest
 
 from n6705c.core.arb.models import ArbSpec, RampArb
-from n6705c.core.arb.multi import MultiArbRunner
+from n6705c.core.arb.multi import GroupArbRunner, MultiArbRunner
 from n6705c.core.arb.runner import ArbState, SequenceRunner
 from n6705c.core.arb.sequence import ArbSequence, SequenceStep
 from n6705c.core.capability import ChannelCapability
@@ -181,3 +181,35 @@ def test_sequence_runner_load_reports_exact_step_count(step_count):
         assert instrument.session.query_int("ARB:SEQ:LENG? (@1)") == step_count
     finally:
         instrument.close()
+
+
+class _LoadRecorder:
+    def __init__(self, name, log):
+        self.name, self.log = name, log
+
+    def load(self):
+        self.log.append(self.name)
+
+
+@pytest.mark.parametrize("group_level", [False, True])
+def test_load_calls_before_each_before_every_channel_and_stops_when_it_raises(group_level):
+    log = []
+    frames = [MultiArbRunner(None, [_LoadRecorder(n, log) for n in pair]) for pair in ("ab", "cd")]
+    target = GroupArbRunner(None, frames) if group_level else frames[0]
+    expected = list("abcd" if group_level else "ab")
+
+    target.load(before_each=lambda: log.append("check"))
+
+    assert log == [item for name in expected for item in ("check", name)]
+
+    log.clear()
+    target.state = ArbState.IDLE
+
+    def stop_second():
+        if log:
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        target.load(before_each=stop_second)
+    assert log == ["a"]
+    assert target.state is ArbState.IDLE

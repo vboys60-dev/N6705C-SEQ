@@ -1,10 +1,12 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from n6705c.core.group import InstrumentGroup
 from n6705c.core.instrument import N6705C
 from n6705c.core.fake import FakeN6705C
+from n6705c_seq import execute
 from n6705c_seq.plan import atomic_text
 
 
@@ -25,6 +27,15 @@ def test_probe_failure_closes_transport():
     t = BadProbe()
     with pytest.raises(OSError):
         N6705C.from_transport(t)
+    assert t.closed == 1
+
+
+def test_connect_group_probe_failure_closes_transport_once(monkeypatch):
+    t = BadProbe()
+    t._inst = SimpleNamespace()
+    monkeypatch.setattr(execute, "VisaTransport", lambda *a, **k: t)
+    with pytest.raises(OSError, match="probe failed"):
+        execute.connect_group(["a"])
     assert t.closed == 1
 
 
