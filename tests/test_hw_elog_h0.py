@@ -411,3 +411,22 @@ def test_refuse_enabled_outputs_without_changing_them(tmp_path, demo):
         hw.main(["firstread", "--demo", "--out", str(tmp_path)])
     assert not any(c.startswith(("INIT:", "ABOR:")) for c in transport.command_log[before:])
     group.set_output([1], False)
+
+
+@pytest.mark.parametrize("check", ["elog_arb", "all"])
+@pytest.mark.parametrize("reply", ["(@1,2)", "invalid", TimeoutError("unreadable")])
+def test_coupling_rejected_before_trial_writes(check, reply, tmp_path, demo, monkeypatch):
+    group, transport = demo
+    original = transport.query
+    def query(command):
+        if command == "OUTP:COUP:CHAN?":
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return original(command)
+    monkeypatch.setattr(transport, "query", query)
+    writes = []
+    monkeypatch.setattr(transport, "write", writes.append)
+    with pytest.raises(hw.execute.PlanRejected, match="CH1.*coupl"):
+        hw.main([check, "--demo", "--yes", "--out", str(tmp_path)])
+    assert writes == []

@@ -202,6 +202,9 @@ class _FakeSession:
     def check_errors(self, context=""):
         pass
 
+    def read_errors(self):
+        return []
+
 
 def test_model_of():
     assert e36441a.model_of("Keysight Technologies,E36441A,MY1,1.0") == "E36441A"
@@ -303,7 +306,7 @@ def test_check_settings_accepts_query_callable(off):
     session.answers.update({"INIT:CONT? (@2)": off, "OUTP:TRAC?": off})
     session.answers.update({"OUTP:COUP:CHAN?": '"NONE"', "OUTP:PAIR?": '"OFF"'})
     e36441a.check_settings(session.query, [2])
-    assert session.queries == ["INIT:CONT? (@2)", "OUTP:COUP:CHAN?", "OUTP:TRAC?", "OUTP:PAIR?"]
+    assert session.queries == ["OUTP? (@2)", "INIT:CONT? (@2)", "OUTP:COUP:CHAN?", "OUTP:TRAC?", "OUTP:PAIR?"]
     assert session.sent == []
 
 
@@ -340,7 +343,8 @@ def test_restore_confirms_every_channel_even_when_one_fails(answer):
 def test_run_rows_reports_failed_shutdown(monkeypatch):
     monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     session = _FakeSession()
-    session.answers["OUTP? (@3)"] = "ON"
+    monkeypatch.setattr(e36441a, "fire_together", lambda actions:
+                        session.answers.update({"OUTP? (@3)": "ON"}))
     with pytest.raises(e36441a.OutputsNotConfirmedOff, match="frame 2 CH3"):
         e36441a.run_rows([_FakeSession(), session], [replace(ROW, channel=7)])
 
@@ -348,11 +352,11 @@ def test_run_rows_reports_failed_shutdown(monkeypatch):
 @pytest.mark.parametrize("off", ["0", "ON"])
 def test_run_failure_restores_and_reports_readback(monkeypatch, off):
     def fail():
+        session.answers["OUTP? (@1)"] = off
         raise RuntimeError("trigger failed")
 
     monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     session = _FakeSession()
-    session.answers["OUTP? (@1)"] = off
     monkeypatch.setattr(e36441a, "fire_together", lambda actions: fail())
     error = RuntimeError if off == "0" else e36441a.OutputsNotConfirmedOff
     with pytest.raises(error, match="trigger failed"):
@@ -497,3 +501,32 @@ def test_run_rows_restores_even_if_cleanup_callback_fails(monkeypatch, fail_main
     with pytest.raises(RuntimeError if fail_main else OSError):
         e36441a.run_rows([session], [replace(ROW, channel=1)], on_cleanup=bad_callback)
     assert "OUTP OFF,(@1)" in session.sent
+
+
+@pytest.mark.parametrize("reply", ["1", "ON", "", "garbage", "0,0", TimeoutError("unreadable")])
+def test_planned_output_must_be_confirmed_off_before_any_frame_writes(reply):
+    first, second = _FakeSession(), _FakeSession()
+    second.answers["OUTP? (@2)"] = reply
+    with pytest.raises(e36441a.PlanRejected, match="CH2.*turn all planned outputs off"):
+        e36441a.run_rows([first, second], [replace(ROW, channel=1), replace(ROW, channel=6)])
+    assert first.sent == second.sent == []
+
+
+def test_check_settings_ignores_unplanned_output_and_accepts_off():
+    session = _FakeSession()
+    session.answers.update({"OUTP? (@1)": "ON", "OUTP? (@2)": "OFF"})
+    e36441a.check_settings(session.query, [2])
+    assert "OUTP? (@1)" not in session.queries
+    assert session.sent == []
+
+
+
+def test_output_query_scpi_error_rejected_before_writes(monkeypatch):
+    first, second = _FakeSession(), _FakeSession()
+    def fail(command):
+        if command.startswith("OUTP?"):
+            raise RuntimeError("SCPI output query error")
+    monkeypatch.setattr(second, "check_errors", fail)
+    with pytest.raises(e36441a.PlanRejected, match="CH2.*SCPI output query error"):
+        e36441a.run_rows([first, second], [replace(ROW, channel=1), replace(ROW, channel=6)])
+    assert first.sent == second.sent == []

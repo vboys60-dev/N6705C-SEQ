@@ -164,7 +164,7 @@ def test_to_functions_preserves_core_contract_and_filters_inactive_channels():
         assert isinstance(fn.spec.waveform, ConstantDwellArb)
         assert fn.spec.count == plan.repeat
         assert fn.spec.terminate_last is True
-        assert fn.voltage == c.levels[fn.channel][0]
+        assert fn.voltage == value(plan.channels[fn.channel - 1].segments[0], 0)
         assert fn.spec.waveform.levels == c.levels[fn.channel]
         assert fn.spec.waveform.dwell == c.dwell
         assert fn.output_on and fn.arb_enabled and fn.delay == 0
@@ -287,3 +287,31 @@ def test_disabled_channel_is_validated_before_compiling():
     with pytest.raises(ValueError) as error:
         parse_plan(asdict(plan))
     assert compile_plan(plan).errors == [str(error.value)]
+
+
+@pytest.mark.parametrize("start", [-1.0, 51.0])
+def test_initial_dc_out_of_module_range_rejected_even_when_samples_fit(start, monkeypatch):
+    from n6705c_seq.execute import PlanRejected
+
+    plan = ListPlan([ChannelList(5, segments=[ramp(DWELL, start=start, end=1)])], dwell=DWELL)
+    c = compile_plan(plan)
+    assert not c.errors
+    assert c.levels[5] == [1.0]
+    functions = to_functions(plan, c)
+    assert functions[0].voltage == start
+    group = InstrumentGroup.demo(frames=2, slots=DEMO_SLOTS)
+    writes = []
+    for inst in group.instruments:
+        monkeypatch.setattr(inst.session, "write", writes.append)
+    with pytest.raises(PlanRejected, match="CH5.*initial DC voltage.*channel range.*adjust"):
+        run_functions(group, functions)
+    assert writes == []
+
+
+def test_initial_dc_write_uses_start_without_changing_right_endpoint_samples():
+    plan = ListPlan([ChannelList(1, segments=[ramp(DWELL, start=2, end=3)])], dwell=DWELL)
+    c = compile_plan(plan)
+    assert c.levels[1] == [3.0]
+    group = InstrumentGroup.demo(frames=1, slots=DEMO_SLOTS)
+    run_functions(group, to_functions(plan, c))
+    assert "VOLT 2,(@1)" in group.instruments[0].session._transport.command_log

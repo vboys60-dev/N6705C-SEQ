@@ -556,6 +556,7 @@ def main(argv=None):
     try:
         if args.channel not in group.instruments[0].populated_channels:
             raise ValueError(f"CH{args.channel} is not populated")
+        execute._check_coupling(group, [ChannelFunction(channel=args.channel)])
         for name in names:
             check = Check(group, args.channel, args.out, name, args.demo)
             try:

@@ -436,6 +436,9 @@ def main(argv=None):
                                     else "LAN" if args.resource.upper().startswith("TCPIP") else "OTHER")
     try:
         inst = group.instruments[0]
+        for check in CHECKS if args.check == "all" else [args.check]:
+            for _, cfg in trials(check, args.seconds, args.demo):
+                execute._check_coupling(group, [SimpleNamespace(channel=ch) for ch in cfg["channels"]])
         if any(group.output_state(group.populated_channels).values()):
             raise RuntimeError("turn outputs off before H0 probes")
         idn = inst.session.query("*IDN?")
