@@ -18,6 +18,7 @@ Two things it deliberately computes rather than leaves to the UI:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -98,6 +99,13 @@ class ChannelFunction:
         )
 
     def validate(self, capability: ChannelCapability | None = None) -> None:
+        for name, value in (
+            ("voltage", self.voltage),
+            ("current limit", self.current),
+            ("delay", self.delay),
+        ):
+            if not math.isfinite(value):
+                raise ValueError(f"channel {self.channel}: {name} must be finite")
         if self.voltage < 0:
             raise ValueError(f"channel {self.channel}: voltage cannot be negative")
         if self.current < 0:
