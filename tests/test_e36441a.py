@@ -1,3 +1,4 @@
+import math
 from dataclasses import replace
 
 import pytest
@@ -177,6 +178,25 @@ def test_hold_dc_check_still_validates_rise_dwell_limit():
     assert warnings == []
 
 
+class _FakeStop:
+    """A stop event whose waits return at once; ``on_wait`` injects faults."""
+
+    def __init__(self, on_wait=None):
+        self.flag, self.on_wait, self.waits = False, on_wait, []
+
+    def is_set(self):
+        return self.flag
+
+    def set(self):
+        self.flag = True
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        if self.on_wait is not None:
+            self.on_wait(seconds)
+        return self.flag
+
+
 class _FakeSession:
     _serial = 0
 
@@ -228,21 +248,18 @@ def test_duplicate_serials_rejected_before_any_writes():
 
 
 def test_run_rows_sequence_and_restore(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     s = _FakeSession()
     row = SeqRow(2, True, "A", 0.0, 0.0, 3.3, 0.1, 0.1, 0.1)
-    e36441a.run_rows([s], [row])
+    e36441a.run_rows([s], [row], stop=_FakeStop())
     i = s.sent.index("INIT (@2)")
     assert s.sent.index("*TRG") > i
-    assert s.sent[-1] == "VOLT:MODE FIX,(@2)" and "OUTP OFF,(@2)" in s.sent
+    assert "VOLT:MODE FIX,(@2)" in s.sent and "OUTP OFF,(@2)" in s.sent
 
 
 @pytest.mark.parametrize("trigger", ["CURR 2", "OUTP ON", "LIST:VOLT", "INIT (@"])
 def test_stop_mid_setup_sends_nothing_further_and_restores(monkeypatch, trigger):
-    import threading
-    monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     s = _FakeSession()
-    stop = threading.Event()
+    stop = _FakeStop()
     write = s.write
 
     def spy(cmd):
@@ -259,9 +276,9 @@ def test_stop_mid_setup_sends_nothing_further_and_restores(monkeypatch, trigger)
 
 
 def test_run_rows_hold_dc_leaves_on(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     s = _FakeSession()
-    e36441a.run_rows([s], [SeqRow(1, True, "A", 0.0, 0.0, 3.3, 0.1, 0.0, 0.0)], hold_dc=True)
+    e36441a.run_rows([s], [SeqRow(1, True, "A", 0.0, 0.0, 3.3, 0.1, 0.0, 0.0)], hold_dc=True,
+                     stop=_FakeStop())
     assert "OUTP OFF,(@1)" not in s.sent
 
 
@@ -337,16 +354,15 @@ def test_restore_confirms_every_channel_even_when_one_fails(answer):
     with pytest.raises(e36441a.OutputsNotConfirmedOff, match="frame 2 CH1"):
         e36441a._restore([(session, 1), (session, 2)], [_FakeSession(), session])
     assert "OUTP OFF,(@2)" in session.sent
-    assert session.queries == ["OUTP? (@1)", "OUTP? (@2)"]
+    assert session.queries == [f"OUTP? (@{ch})" for ch in range(1, 5)]
 
 
 def test_run_rows_reports_failed_shutdown(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     session = _FakeSession()
     monkeypatch.setattr(e36441a, "fire_together", lambda actions:
                         session.answers.update({"OUTP? (@3)": "ON"}))
     with pytest.raises(e36441a.OutputsNotConfirmedOff, match="frame 2 CH3"):
-        e36441a.run_rows([_FakeSession(), session], [replace(ROW, channel=7)])
+        e36441a.run_rows([_FakeSession(), session], [replace(ROW, channel=7)], stop=_FakeStop())
 
 
 @pytest.mark.parametrize("off", ["0", "ON"])
@@ -355,12 +371,11 @@ def test_run_failure_restores_and_reports_readback(monkeypatch, off):
         session.answers["OUTP? (@1)"] = off
         raise RuntimeError("trigger failed")
 
-    monkeypatch.setattr(e36441a.time, "sleep", lambda s: None)
     session = _FakeSession()
     monkeypatch.setattr(e36441a, "fire_together", lambda actions: fail())
     error = RuntimeError if off == "0" else e36441a.OutputsNotConfirmedOff
     with pytest.raises(error, match="trigger failed"):
-        e36441a.run_rows([session], [replace(ROW, channel=1)], hold_dc=True)
+        e36441a.run_rows([session], [replace(ROW, channel=1)], hold_dc=True, stop=_FakeStop())
     assert "OUTP OFF,(@1)" in session.sent
     assert "OUTP? (@1)" in session.queries
 
@@ -390,7 +405,6 @@ def test_rows_cleanup_callback_only_precedes_restore(monkeypatch, mode):
         assert events == []
         if mode == "failure":
             raise RuntimeError("main failed")
-    monkeypatch.setattr(e36441a.time, "sleep", main)
     write = session.write_checked
     def checked(command):
         assert events == []
@@ -404,7 +418,7 @@ def test_rows_cleanup_callback_only_precedes_restore(monkeypatch, mode):
     monkeypatch.setattr(e36441a, "_restore", cleanup)
     def run():
         e36441a.run_rows([session], [replace(ROW, channel=1)], hold_dc=mode == "hold_dc",
-                        on_cleanup=lambda: events.append("callback"))
+                        on_cleanup=lambda: events.append("callback"), stop=_FakeStop(main))
     if mode == "failure":
         with pytest.raises(RuntimeError, match="main failed"):
             run()
@@ -426,7 +440,6 @@ def test_resources_callback_forwarded_and_precedes_close_loop(monkeypatch, mode)
         assert events == []
         if mode == "failure":
             raise RuntimeError("main failed")
-    monkeypatch.setattr(e36441a.time, "sleep", main)
     restore = e36441a._restore
     def cleanup(*args):
         assert events == ["callback"]
@@ -435,7 +448,8 @@ def test_resources_callback_forwarded_and_precedes_close_loop(monkeypatch, mode)
     monkeypatch.setattr(e36441a, "_restore", cleanup)
     def run():
         e36441a.run_resources(["a", "b"], [replace(ROW, channel=1)],
-                             hold_dc=mode == "hold_dc", on_cleanup=lambda: events.append("callback"))
+                             hold_dc=mode == "hold_dc", on_cleanup=lambda: events.append("callback"),
+                             stop=_FakeStop(main))
     if mode == "failure":
         with pytest.raises(RuntimeError, match="main failed"):
             run()
@@ -494,12 +508,12 @@ def test_run_rows_restores_even_if_cleanup_callback_fails(monkeypatch, fail_main
     def sleep(seconds):
         if fail_main:
             raise RuntimeError("main failed")
-    monkeypatch.setattr(e36441a.time, "sleep", sleep)
     session = _FakeSession()
     def bad_callback():
         raise OSError("callback broke")
     with pytest.raises(RuntimeError if fail_main else OSError):
-        e36441a.run_rows([session], [replace(ROW, channel=1)], on_cleanup=bad_callback)
+        e36441a.run_rows([session], [replace(ROW, channel=1)], on_cleanup=bad_callback,
+                         stop=_FakeStop(sleep))
     assert "OUTP OFF,(@1)" in session.sent
 
 
@@ -533,7 +547,6 @@ def test_output_query_scpi_error_rejected_before_writes(monkeypatch):
 
 
 def test_restore_write_failure_is_a_warning_when_confirmed_off(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
     session = _FakeSession()
     write = session.write
     warnings = []
@@ -544,15 +557,15 @@ def test_restore_write_failure_is_a_warning_when_confirmed_off(monkeypatch):
         write(command)
 
     monkeypatch.setattr(session, "write", fail)
-    e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=warnings.append)
+    e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=warnings.append,
+                     stop=_FakeStop())
 
-    assert session.sent[-1] == "VOLT:MODE FIX,(@1)"
+    assert "VOLT:MODE FIX,(@1)" in session.sent
     assert session.queries.count("OUTP? (@1)") == 2
     assert len(warnings) == 1 and "VOLT:SLEW:RIS" in warnings[0]
 
 
 def test_restore_error_queue_is_reported(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
     session = _FakeSession()
     contexts = []
     warnings = []
@@ -564,14 +577,13 @@ def test_restore_error_queue_is_reported(monkeypatch):
 
     monkeypatch.setattr(session, "check_errors", check_errors)
     e36441a.run_rows([session], [replace(ROW, channel=1), replace(ROW, channel=2)],
-                     on_warning=warnings.append)
+                     on_warning=warnings.append, stop=_FakeStop())
 
     assert contexts.count("E36441A restore") == 1
     assert len(warnings) == 1 and "-222" in warnings[0]
 
 
 def test_restore_warning_does_not_replace_primary(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
     session = _FakeSession()
     write = session.write
 
@@ -589,13 +601,12 @@ def test_restore_warning_does_not_replace_primary(monkeypatch):
     monkeypatch.setattr(session, "write", fail_write)
     monkeypatch.setattr(e36441a, "fire_together", fail_trigger)
     with pytest.raises(RuntimeError, match="trigger failed") as caught:
-        e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=fail_warning)
+        e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=fail_warning, stop=_FakeStop())
     assert "on_warning failed" in " ".join(caught.value.__notes__)
     assert session.queries.count("OUTP? (@1)") == 2
 
 
 def test_unconfirmed_off_message_includes_restore_errors(monkeypatch):
-    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
     session = _FakeSession()
     write = session.write
 
@@ -608,7 +619,7 @@ def test_unconfirmed_off_message_includes_restore_errors(monkeypatch):
     monkeypatch.setattr(e36441a, "fire_together", lambda actions:
                         session.answers.update({"OUTP? (@1)": "1"}))
     with pytest.raises(e36441a.OutputsNotConfirmedOff, match="VOLT:SLEW:RIS INF"):
-        e36441a.run_rows([session], [replace(ROW, channel=1)])
+        e36441a.run_rows([session], [replace(ROW, channel=1)], stop=_FakeStop())
 
 
 @pytest.mark.parametrize("command", ["VOLT:SLEW:RIS INF,(@1)", "VOLT:MODE FIX,(@4)"])
@@ -632,3 +643,99 @@ def test_off_resources_restore_failure_warns_and_closes(monkeypatch, command):
     assert len(warnings) == 1 and command in warnings[0]
     assert session.queries == [f"OUTP? (@{ch})" for ch in range(1, 5)]
     assert closed == [True]
+
+
+def _resources(monkeypatch, close=lambda: None):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(e36441a, "_sessions", lambda *a: [SimpleNamespace(close=close)])
+    monkeypatch.setattr(e36441a, "Session", lambda t: _FakeSession())
+
+
+@pytest.mark.parametrize("hold_dc", [False, True])
+def test_run_returns_stop_snapshot_taken_when_waiting_ends(monkeypatch, hold_dc):
+    stop = _FakeStop()
+    _resources(monkeypatch, close=stop.set)  # Stop pressed only while closing
+    assert e36441a.run_resources(["a"], [replace(ROW, channel=1)], hold_dc=hold_dc, stop=stop) is False
+
+    def during_run(seconds):
+        if seconds != e36441a.SETTLE_SECONDS:
+            stop.set()
+
+    stop = _FakeStop(during_run)
+    session = _FakeSession()
+    assert e36441a.run_rows([session], [replace(ROW, channel=1)], hold_dc=hold_dc, stop=stop) is True
+    assert "OUTP OFF,(@1)" in session.sent
+
+
+@pytest.mark.parametrize("hold_dc", [False, True])
+def test_close_failure_says_outputs_remain_on_only_when_held(monkeypatch, hold_dc):
+    def close():
+        raise OSError("stuck")
+
+    _resources(monkeypatch, close=close)
+    with pytest.raises(RuntimeError, match="frame 1 \\(stuck\\)") as info:
+        e36441a.run_resources(["a"], [replace(ROW, channel=1)], hold_dc=hold_dc, stop=_FakeStop())
+    assert ("outputs remain ON" in str(info.value)) is hold_dc
+
+
+def test_falling_ramp_power_limit_uses_the_higher_level():
+    errors, _ = check(replace(ROW, low_v=32, high_v=1, current_limit=10))
+    assert any("160 W" in e for e in errors)
+
+
+@pytest.mark.parametrize("field, value", [
+    (name, value)
+    for name in ("low_v", "high_v", "current_limit", "delay", "rise", "hold", "fall")
+    for value in (math.nan, math.inf)
+] + [("channel", 0), ("channel", True), ("channel", 1.0)])
+def test_non_finite_values_and_bad_channels_write_nothing(field, value):
+    row = replace(ROW, **{"channel": 1, field: value})
+    assert any(field in e for e in check(row)[0])
+    session = _FakeSession()
+    with pytest.raises(e36441a.PlanRejected, match=field):
+        e36441a.run_rows([session], [row], stop=_FakeStop())
+    assert session.sent == []
+
+
+def test_trigger_error_aborts_without_waiting_out_the_run(monkeypatch):
+    session = _FakeSession()
+
+    def check_errors(context=""):
+        if context == "*TRG":
+            raise RuntimeError("-211,Trigger ignored")
+
+    monkeypatch.setattr(session, "check_errors", check_errors)
+    stop = _FakeStop()
+    with pytest.raises(RuntimeError, match="Trigger ignored"):
+        e36441a.run_rows([session], [replace(ROW, channel=1)], stop=stop)
+    assert stop.waits == [e36441a.SETTLE_SECONDS]
+    assert "OUTP OFF,(@1)" in session.sent
+
+
+def test_stop_during_settle_aborts_before_list_and_trigger():
+    session = _FakeSession()
+    stop = _FakeStop()
+    stop.on_wait = lambda seconds: stop.set()
+    with pytest.raises(e36441a.PlanRejected, match="stopped"):
+        e36441a.run_rows([session], [replace(ROW, channel=1)], stop=stop)
+    assert not any(c.startswith(("LIST:VOLT", "INIT (@", "*TRG")) for c in session.sent)
+    assert stop.waits == [e36441a.SETTLE_SECONDS]
+
+
+@pytest.mark.parametrize("off", ['"0"', ' "OFF"\n'])
+def test_restore_switches_off_every_channel_without_touching_untouched_slew(off):
+    first, second = _FakeSession(), _FakeSession()
+    for session in (first, second):
+        session.answers.update({f"OUTP? (@{ch})": off for ch in range(1, 5)})
+    assert e36441a._restore([(first, 1)], [first, second]) == []
+    assert first.sent == restore_commands(1) + [f"OUTP OFF,(@{ch})" for ch in (2, 3, 4)]
+    assert second.sent == [f"OUTP OFF,(@{ch})" for ch in range(1, 5)]
+    assert first.queries == second.queries == [f"OUTP? (@{ch})" for ch in range(1, 5)]
+
+
+def test_restore_reports_untouched_channel_still_on():
+    first, second = _FakeSession(), _FakeSession()
+    second.answers["OUTP? (@3)"] = '"1"'
+    with pytest.raises(e36441a.OutputsNotConfirmedOff, match="frame 2 CH3"):
+        e36441a._restore([(first, 1)], [first, second])

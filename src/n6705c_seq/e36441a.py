@@ -14,7 +14,6 @@ from __future__ import annotations
 import logging
 import math
 import threading
-import time
 from typing import Callable
 
 from n6705c.core.instrument import Identity
@@ -107,6 +106,14 @@ def check(row: SeqRow, hold_dc: bool = False) -> tuple[list[str], list[str]]:
     """Return errors and timing warnings for the edges and dwells in use."""
     errors: list[str] = []
     warnings: list[str] = []
+    if type(row.channel) is not int or row.channel < 1:  # 0 would index the last frame's CH4
+        errors.append("channel must be an integer >= 1")
+    for name in ("low_v", "high_v", "current_limit", "delay", "rise", "hold", "fall"):
+        value = getattr(row, name)
+        if value is not None and not math.isfinite(value):
+            errors.append(f"{name} must be finite")
+    if errors:
+        return errors, warnings
     if row.sense:
         errors.append("sense mode is not supported on E36441A; leave it blank")
     for name in ("delay", "rise", "hold", "fall"):
@@ -118,8 +125,8 @@ def check(row: SeqRow, hold_dc: bool = False) -> tuple[list[str], list[str]]:
     if row.current_limit is not None:
         if not 0 < row.current_limit <= 10:
             errors.append("current_limit must be in (0,10] A")
-        if row.high_v * row.current_limit > 160:
-            errors.append("high_v * current_limit exceeds 160 W")
+        if max(row.low_v, row.high_v) * row.current_limit > 160:
+            errors.append("max(low_v, high_v) * current_limit exceeds 160 W")
     if row.delay > 3600:
         errors.append("delay exceeds 3600 s")
     if row.delay != round(row.delay, 3):
@@ -192,11 +199,12 @@ def check_settings(query, channels: list[int], *, check_errors=None) -> None:
 def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = False,
              on_cleanup: Callable[[], None] | None = None,
              on_warning: Callable[[str], None] | None = None,
-             stop: threading.Event | None = None) -> None:
+             stop: threading.Event | None = None) -> bool:
     """Run the table on E36441A frames (4 channels each, in frame order).
 
-    Outputs are restored (off) at the end unless ``hold_dc``; any failure restores
-    every channel touched.
+    Outputs are restored (off) at the end unless ``hold_dc``; a stop or any failure
+    switches every channel of every frame off. Returns whether a stop had arrived
+    when the waiting ended.
     """
     active = [r for r in rows if r.enabled]
     if not active:
@@ -236,7 +244,8 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
             for cmd in prepare_commands(r, ch):
                 _check_stop(stop)
                 session.write_checked(cmd)
-        time.sleep(SETTLE_SECONDS)
+        stop.wait(SETTLE_SECONDS)
+        _check_stop(stop)
         for r in active:
             session, ch = where(r)
             for cmd in configure_commands(r, ch, hold_dc):
@@ -247,10 +256,12 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
                 _check_stop(stop)
                 session.write_checked(cmd)
         _check_stop(stop)
-        fire_together([(lambda s=s: (_check_stop(stop), s.write("*TRG"))) for s, _ in frames.values()])
+        fire_together([(lambda s=s: (_check_stop(stop), s.write("*TRG"), s.check_errors("*TRG")))
+                       for s, _ in frames.values()])
         # last edge ends at delay + rise + hold (+ fall); hold_dc stops after the rise
         end = max(r.delay + r.rise + (0 if hold_dc else r.hold + r.fall) for r in active)
         stop.wait(end + 0.5)
+        stopped = stop.is_set()  # one snapshot: a later Stop changes neither outputs nor the report
         for session, _ in frames.values():
             session.check_errors("E36441A run")
     except BaseException as exc:
@@ -261,7 +272,7 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
             raise OutputsNotConfirmedOff(f"{exc}; also {off}") from exc
         _report(errors, on_warning, exc)
         raise
-    if not hold_dc or stop.is_set():
+    if not hold_dc or stopped:
         failed = run_callback(on_cleanup)
         try:
             errors = _restore(touched, sessions)
@@ -272,27 +283,33 @@ def run_rows(sessions: list[Session], rows: list[SeqRow], *, hold_dc: bool = Fal
         _report(errors, on_warning, failed)
         if failed is not None:
             raise failed
+    return stopped
 
 
 def _restore(touched: list[tuple[Session, int]], sessions: list[Session]) -> list[str]:
     indices = {id(session): i for i, session in enumerate(sessions, 1)}
     errors = []
-    for session, ch in touched:
-        for cmd in restore_commands(ch):
+    done = {(id(session), ch) for session, ch in touched}
+    others = [(s, ch) for s in sessions for ch in range(1, 5) if (id(s), ch) not in done]
+    # untouched channels only get OUTP OFF: their slew and mode are not ours to change
+    writes = [(s, ch, restore_commands(ch)) for s, ch in touched]
+    writes += [(s, ch, [f"OUTP OFF,{format_channel_list(ch)}"]) for s, ch in others]
+    for session, ch, commands in writes:
+        for cmd in commands:
             try:
                 session.write(cmd)
             except Exception as exc:  # noqa: BLE001 - keep switching the rest off
                 errors.append(f"frame {indices[id(session)]} CH{ch}: {cmd} failed ({exc})")
-    for session in {id(s): s for s, _ in touched}.values():
+    for session in sessions:
         try:
             session.check_errors("E36441A restore")
         except Exception as exc:  # noqa: BLE001 - readback must still confirm outputs off
             errors.append(f"frame {indices[id(session)]}: {exc}")
     problems = []
-    for session, ch in touched:
+    for session, ch in touched + others:
         label = f"frame {indices[id(session)]} CH{ch}"
         try:
-            answer = session.query(f"OUTP? {format_channel_list(ch)}").strip().upper()
+            answer = session.query(f"OUTP? {format_channel_list(ch)}").strip().strip('"').upper()
             if answer not in ("0", "OFF"):
                 problems.append(f"{label} still reports {answer!r}")
         except Exception as exc:  # noqa: BLE001 - an unreadable output is not confirmed off
@@ -340,21 +357,30 @@ def run_resources(resources: list[str], rows: list[SeqRow], *, hold_dc: bool = F
                   backend: str = "auto", timeout_ms: int = 10_000,
                   on_cleanup: Callable[[], None] | None = None,
                   on_warning: Callable[[str], None] | None = None,
-                  stop: threading.Event | None = None) -> None:
-    """Open each resource as an E36441A frame, run the table, close."""
+                  stop: threading.Event | None = None) -> bool:
+    """Open each resource as an E36441A frame, run the table, close.
+
+    Returns ``run_rows``' stop snapshot.
+    """
     check_unique_resources(resources)
     transports = _sessions(resources, backend, timeout_ms)
     try:
-        run_rows([Session(t) for t in transports], rows, hold_dc=hold_dc,
-                 on_cleanup=on_cleanup, on_warning=on_warning, stop=stop)
+        stopped = run_rows([Session(t) for t in transports], rows, hold_dc=hold_dc,
+                           on_cleanup=on_cleanup, on_warning=on_warning, stop=stop)
     except BaseException as exc:
         run_callback(on_cleanup, exc)
         close_all(transports, exc)
         raise
     failed = run_callback(on_cleanup)
-    close_all(transports, failed)
+    try:
+        close_all(transports, failed)
+    except RuntimeError as exc:
+        if hold_dc and not stopped:  # the GUI shows str(exc) only, so a note is not enough
+            raise RuntimeError(f"{exc}; outputs remain ON") from exc
+        raise
     if failed is not None:
         raise failed
+    return bool(stopped)
 
 
 def off_resources(resources: list[str], *, backend: str = "auto", timeout_ms: int = 10_000,

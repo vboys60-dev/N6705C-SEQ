@@ -155,3 +155,37 @@ def test_e36441a_restore_warning_printed_and_completes(monkeypatch, capsys):
     args = SimpleNamespace(resource=["x"], hold_dc=False, backend=None, timeout=1000)
     assert cli._run_e36441a(args, []) == 0
     assert "WARNING: restore problem" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("run_fails", [False, True])
+def test_cli_hold_dc_close_failure_says_outputs_remain_on(monkeypatch, capsys, run_fails):
+    from types import SimpleNamespace
+    from n6705c_seq import cli
+
+    def close():
+        raise OSError("stuck")
+
+    def run(*args, **kwargs):
+        if run_fails:  # run_plan has forced the outputs off
+            raise RuntimeError("run failed")
+
+    monkeypatch.setattr(cli, "_group", lambda *args: SimpleNamespace(instruments=[SimpleNamespace(close=close)]))
+    monkeypatch.setattr(cli, "run_plan", run)
+    assert main(["run", str(EXAMPLE), "--demo", "--yes", "--hold-dc"]) == 1
+    assert ("outputs remain ON" in capsys.readouterr().err) is not run_fails
+
+
+def test_e36441a_hold_dc_close_failure_says_outputs_remain_on(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from n6705c_seq import cli, e36441a
+
+    def close():
+        raise OSError("stuck")
+
+    monkeypatch.setattr(e36441a, "_sessions", lambda *args: [SimpleNamespace(close=close)])
+    monkeypatch.setattr(e36441a, "Session", lambda transport: transport)
+    monkeypatch.setattr(e36441a, "run_rows", lambda *args, **kwargs: False)
+    args = SimpleNamespace(resource=["x"], hold_dc=True, backend=None, timeout=1000)
+    assert cli._run_e36441a(args, []) == 1
+    captured = capsys.readouterr()
+    assert "outputs remain ON" in captured.err and "Sequence done" not in captured.out

@@ -251,12 +251,12 @@ class SeqApi:
                         if not self._untimed(token):
                             return
                         try:
-                            run_resources(resources, rows, hold_dc=hold_dc, stop=self._stop,
-                                          on_cleanup=lambda: self._finishing(token),
-                                          on_warning=lambda text: self._seq_result("warning", text))
+                            stopped = run_resources(resources, rows, hold_dc=hold_dc, stop=self._stop,
+                                                    on_cleanup=lambda: self._finishing(token),
+                                                    on_warning=lambda text: self._seq_result("warning", text))
                         finally:
                             self._finishing(token)
-                        self._seq_result("info", self._done_text(hold_dc, self._stop.is_set()))
+                        self._seq_result("info", self._done_text(hold_dc, bool(stopped)))
                         return
                 except PlanStopped:
                     self._seq_result("info", tr("sequence_stopped"))
