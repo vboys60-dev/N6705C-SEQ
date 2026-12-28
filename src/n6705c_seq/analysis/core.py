@@ -61,11 +61,15 @@ def parse_dlog(buf, *, _destination=None, cancel=None, progress=None) -> dict:
         declared_time = None
 
     fields = []
+    models = {}
     for cm in re.finditer(r'<channel id="(\d+)">([\s\S]*?)</channel>', header_text):
         cid = int(cm.group(1))
         if cid < 1 or cid > 4:
             continue
         body = cm.group(2)
+        model = re.search(r"<model>([^<]+)</model>", body)
+        if model:
+            models.setdefault(cid, model.group(1))
         if re.search(r"<sense_volt>\s*1\s*<", body):
             fields.append((cid, "V"))
         if re.search(r"<sense_curr>\s*1\s*<", body):
@@ -77,13 +81,8 @@ def parse_dlog(buf, *, _destination=None, cancel=None, progress=None) -> dict:
 
     active_channels = sorted({ch for ch, _ in fields})
 
-    channel_models = []
-    for cid in range(1, 5):
-        m = re.search(r'<channel id="%d">[\s\S]*?<model>([^<]+)</model>' % cid, header_text)
-        if m:
-            channel_models.append(m.group(1))
-        else:
-            channel_models.append(("CH%d" % cid) if cid in active_channels else None)
+    channel_models = [models.get(cid, "CH%d" % cid if cid in active_channels else None)
+                      for cid in range(1, 5)]
 
     mm = re.search(r"<sense_minmax>([^<]+)</sense_minmax>", header_text)
     minmax = bool(mm and int(mm.group(1)) == 1)
@@ -176,6 +175,15 @@ def parse_dlog(buf, *, _destination=None, cancel=None, progress=None) -> dict:
     }
 
 
+def _reduce_extrema(mins, maxs, indices):
+    """reduceat that skips NaN like the Viewer's `<`/`>` scan; all-NaN -> (+inf, -inf)."""
+    mn = np.fmin.reduceat(mins, indices)
+    mx = np.fmax.reduceat(maxs, indices)
+    mn[np.isnan(mn)] = np.inf
+    mx[np.isnan(mx)] = -np.inf
+    return mn, mx
+
+
 def build_lod(V: dict, I: dict, n: int, active_channels: list, *, cancel=None, progress=None) -> dict:
     """Vectorized reductions over aligned blocks preserve the legacy float32 LOD."""
     lod = {}
@@ -192,15 +200,13 @@ def build_lod(V: dict, I: dict, n: int, active_channels: list, *, cancel=None, p
             indices = np.arange(0, end - start, LOD_F0)
             dest = slice(start // LOD_F0, -(-end // LOD_F0))
             for kind, values in (("V", v), ("I", i), ("P", power)):
-                arrays[kind][0][dest] = np.minimum.reduceat(values, indices)
-                arrays[kind][1][dest] = np.maximum.reduceat(values, indices)
+                arrays[kind][0][dest], arrays[kind][1][dest] = _reduce_extrema(values, values, indices)
             if progress:
                 progress("lod", 100 * (ci + end / n) / len(active_channels))
         for kind, (mn, mx) in arrays.items():
             indices = np.arange(0, len0, LOD_F1 // LOD_F0)
             lod[f"{kind}{ch}"] = {"level0": (mn, mx),
-                                  "level1": (np.minimum.reduceat(mn, indices),
-                                             np.maximum.reduceat(mx, indices))}
+                                  "level1": _reduce_extrema(mn, mx, indices)}
     return lod
 
 
@@ -595,8 +601,8 @@ def _buckets_from_lod_level(level, idx_lo, idx_hi, tint, n_buckets):
     starts = np.arange(e_lo, e_hi + 1, bucket_size)
     ends = np.minimum(e_hi, starts + bucket_size - 1)
     seg = (starts - e_lo).astype(np.intp)
-    mn = np.minimum.reduceat(mn_arr[e_lo:e_hi + 1], seg).astype(np.float64)
-    mx = np.maximum.reduceat(mx_arr[e_lo:e_hi + 1], seg).astype(np.float64)
+    mn, mx = _reduce_extrema(mn_arr[e_lo:e_hi + 1], mx_arr[e_lo:e_hi + 1], seg)
+    mn, mx = mn.astype(np.float64), mx.astype(np.float64)
     raw_mid = (starts * factor + np.minimum(idx_hi, (ends + 1) * factor - 1)) / 2.0
     return raw_mid * tint, mn, mx
 
@@ -653,8 +659,8 @@ def compute_buckets(entry: dict, kind: str, ch: int, idx_lo: int, idx_hi: int,
         first = (start - idx_lo) // bucket_size
         last = (end - 1 - idx_lo) // bucket_size
         cuts = np.maximum(start, starts[first:last + 1]) - start
-        mn[first:last + 1] = np.minimum(mn[first:last + 1], np.minimum.reduceat(vals, cuts))
-        mx[first:last + 1] = np.maximum(mx[first:last + 1], np.maximum.reduceat(vals, cuts))
+        mn[first:last + 1] = np.fmin(mn[first:last + 1], np.fmin.reduceat(vals, cuts))
+        mx[first:last + 1] = np.fmax(mx[first:last + 1], np.fmax.reduceat(vals, cuts))
 
     t = ((starts + ends) / 2.0) * tint
     return t, mn, mx

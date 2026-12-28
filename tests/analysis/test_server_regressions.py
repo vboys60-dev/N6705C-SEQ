@@ -2,6 +2,7 @@
 import http.client
 import json
 import socket
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -333,3 +334,98 @@ def test_csv_24_columns_allowed_25_rejected(wire, default_dlog):
                          'grant': wire.grant('save', 'csv', out)})
     assert (status, body['code']) == (400, 'bad_request')
     assert wire.j('GET', '/stats?h=%s&keys=%s&lo=0&hi=1' % (h, ','.join(['V1'] * 13)))[0] == 400
+
+
+def big_response(wire, monkeypatch, size=4 << 20):
+    def big(self, job, qs, gen):
+        self._send(200, 'application/octet-stream', b'x' * size)
+
+    monkeypatch.setattr(server._Handler, '_r_samples', big)
+    conn = wire._connection()
+    conn.request('GET', '/samples', headers={c.HEADER_TOKEN: wire.app.token,
+                 c.HEADER_GEN: str(wire.gen), c.HEADER_REQ: 'slow'})
+    return conn
+
+
+def test_send_resumes_after_write_timeouts(wire, monkeypatch):
+    conn = big_response(wire, monkeypatch)
+    try:
+        time.sleep(server._IO_POLL_S * 4)  # several write timeouts before the client reads
+        response = conn.getresponse()
+        assert response.read() == b'x' * (4 << 20)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('stop', ['cancel', 'deadline'])
+def test_stalled_send_waits_until_cancel_or_deadline(wire, monkeypatch, stop):
+    if stop == 'deadline':
+        monkeypatch.setattr(server, '_IO_DEADLINE_S', server._IO_POLL_S * 6)
+    conn = big_response(wire, monkeypatch)
+    try:
+        wait_for(lambda: wire.gate.job_count() == 1)
+        time.sleep(server._IO_POLL_S * 3)
+        assert wire.gate.job_count() == 1  # a write timeout alone must not abort
+        if stop == 'cancel':
+            assert wire.j('POST', '/cancel', {'req': 'slow'}) == (200, {'ok': True})
+        wait_for(lambda: wire.gate.job_count() == 0)
+    finally:
+        conn.close()
+
+
+def test_get_prefs_oversize_file_returns_default(wire):
+    wire.app.prefs_path.parent.mkdir(parents=True)
+    good = json.dumps({'version': 1, 'theme': 'light', 'fold': {}})
+    wire.app.prefs_path.write_text(good + ' ' * (c.MAX_PREFS_BYTES - len(good)))
+    assert wire.j('GET', '/prefs')[1]['theme'] == 'light'  # exactly at the limit
+    wire.app.prefs_path.write_text(good + ' ' * (c.MAX_PREFS_BYTES - len(good) + 1))
+    assert wire.j('GET', '/prefs') == (200, c.PREFS_DEFAULT)
+    wire.app.prefs_path.write_text('[' * c.MAX_PREFS_BYTES)  # nesting bomb
+    assert wire.j('GET', '/prefs') == (200, c.PREFS_DEFAULT)
+
+
+def test_post_prefs_that_would_not_read_back_is_rejected(wire):
+    raw = json.dumps({'version': 1, 'theme': 'light', 'fold': {'\u4e2d' * 15000: True}},
+                     ensure_ascii=False).encode('utf-8')
+    assert len(raw) <= c.MAX_PREFS_BYTES  # \\u escaping doubles it on disk
+    status, body = wire.j('POST', '/prefs', raw=raw)
+    assert (status, body['code']) == (413, 'too_large')
+    assert not wire.app.prefs_path.exists()
+
+
+def test_deeply_nested_response_json_is_400(wire, monkeypatch):
+    # Built in Python: whether json.loads accepts this depth differs between 3.11 and 3.13.
+    nested = []
+    for _ in range(sys.getrecursionlimit() + 50):
+        nested = [nested]
+    with pytest.raises(server._HttpError) as err:
+        server._json_bytes(nested)
+    assert err.value.code is c.ErrorCode.BAD_REQUEST
+
+    monkeypatch.setattr(server._Handler, '_r_samples',
+                        lambda self, job, qs, gen: self._json(nested))
+    status, body = wire.j('GET', '/samples')
+    assert (status, body['code']) == (400, 'bad_request')
+
+
+def test_send_returning_zero_aborts_immediately(monkeypatch):
+    monkeypatch.setattr(server, '_IO_DEADLINE_S', 1.0)  # a regression fails fast
+    handler = server._Handler.__new__(server._Handler)
+    handler._job = None
+    handler.close_connection = False
+    handler.send_response = handler.send_header = lambda *a: None
+    handler.end_headers = lambda: None
+    calls = []
+    handler.connection = SimpleNamespace(send=lambda data: calls.append(1) or 0)
+    with pytest.raises(BrokenPipeError):
+        handler._send(200, 'application/octet-stream', b'abc')
+    assert len(calls) == 1
+
+
+def test_nesting_too_deep_to_parse_is_not_500(wire):
+    status, body = wire.j('POST', '/release', raw=b'[' * 60000)
+    assert (status, body['code']) == (400, 'bad_request')
+    path = wire.tmp / 'markers.json'
+    path.write_text('[' * 200000)
+    status, body = wire.j('POST', '/import/markers', {'grant': wire.grant('open', 'markers', path)})
+    assert (status, body['code']) == (422, 'format')

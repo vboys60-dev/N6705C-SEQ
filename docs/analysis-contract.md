@@ -279,8 +279,8 @@ def start_server(gate: GateForServer, *, cache_root: Path | None = None,
 | POST `/export/csv` | JSON `ExportCsvBody` `{grant, h, hc?, lo, hi, cols:"p:V1,c:I2", offset?=false, maxLimit?=0.0}`，建議帶 `X-Analysis-Req` | 寫檔完成後 `{ok:true, bytes, name}` | 403 grant、409 cancelled（已刪 `.part`） |
 | POST `/save` | 原始 body，標頭 `X-Analysis-Grant`、`X-Analysis-Purpose`（png/html/markers）、`Content-Length` 必填 | `{ok:true, bytes, name}` | Purpose 缺或不在 `UPLOAD_PURPOSES` → 400；`Content-Length` > `MAX_UPLOAD_BYTES`(64 MiB) → 413（皆在讀 body 前判斷）；grant 用途不符（含 csv 授權）→ 403 |
 | POST `/import/markers` | JSON `{grant}` | `{ok:true, data:<解析後 JSON>}` | 檔 > 4 MiB → 413；非 UTF-8 JSON → 422 |
-| GET `/prefs` | — | prefs 物件（缺檔或損壞回 `PREFS_DEFAULT`） | — |
-| POST `/prefs` | JSON 完整 prefs（≤64 KiB） | `{ok:true}` | 結構不符 → 400 |
+| GET `/prefs` | — | prefs 物件（缺檔、損壞或超過 64 KiB 回 `PREFS_DEFAULT`；最多讀 64 KiB＋1） | — |
+| POST `/prefs` | JSON 完整 prefs（≤64 KiB） | `{ok:true}` | 結構不符 → 400；序列化後 >64 KiB → 413 |
 | POST `/cancel` | JSON `{req}`（CONTROL，不受 job 上限） | `{ok: <是否找到>}` | — |
 | GET `/progress` | `req`（CONTROL；＝進行中 `/open` 的 `X-Analysis-Req`） | `ProgressResult`：`{ok:true, stage, pct}`；不認得 → 200 `{ok:false}` | `req` 缺或不符 `REQ_ID_PATTERN` → 400 |
 
@@ -290,6 +290,8 @@ def start_server(gate: GateForServer, *, cache_root: Path | None = None,
 - Viewer（T5）：`/open` 送出後每 `PROGRESS_POLL_MS`（300 ms）以 CONTROL 方式（不佔 `JOB_SLOTS`）`GET /progress?req=<同一 id>`，`ok:true` 時更新進度列（stage 標籤＋pct；`hash` 用新增的 Viewer 字典鍵）；`/open` 一結束（成功、失敗、取消）立即停止輪詢並隱藏進度列。輪詢本身的錯誤一律忽略（不 toast）。
 
 - JSON body 上限 `MAX_JSON_BODY_BYTES`=64 KiB，超過 413。
+- JSON 巢狀過深：請求 body 或回應序列化 → 400（Marker 檔解析失敗仍為 422），不回 500。
+- 回應寫出：單次 socket 寫入逾時不中斷，續送剩餘位元組，直到完成、job 被取消或整個回應超過 30 s。
 - CSV 欄位標題、格式、行尾、聲道缺欄留空規則與舊 `dlog_server._handle_export_csv` 完全相同（常數 `CSV_TITLE_LINE`、`CSV_LABEL_FMT`、`CSV_KIND_WORD`；欄位物件 `CsvColumn`：`missing` 預設 False，該來源 `meta.fields` 沒記錄此欄（P 需 V、I 都有）即為 True、整欄留空）；`cols` 有 `c:` 但缺 `hc` → 400；`name` 參數取消（檔名由對話框決定）。
 - **Viewer 端長工作互斥**：開檔（主檔、比對檔）與 CSV 匯出同一時間只跑一個（`viewer.html` `longOp`）；進行中再點會被忽略，使 Cancel、進度列與 `activeReq` 永遠對應唯一的進行中操作。這是 Viewer 內部規則，不改 HTTP 契約。
 - 寫檔（`/save`、`/export/csv`、`/prefs`）一律 `storage.atomic_write_*`（§6.3）：**同目標互斥＋唯一暫存檔**——持有該目標（`Path.resolve()` 後）的程序內鎖期間，寫 `<目標>.<secrets.token_hex(4)>.part`（`PART_SUFFIX`）→ `os.replace`；失敗或取消只刪自己的暫存檔，原檔不動。同目標的併發請求依序執行、後者覆蓋前者（`/prefs` 為 last-writer-wins）。CSV 為串流寫入，不受 `MAX_RESPONSE_BYTES` 限制。
@@ -389,11 +391,11 @@ compute_buckets(entry, kind, ch, idx_lo, idx_hi, n_buckets, offset, max_limit, *
 compute_stats(entry, kind, ch, idx_lo, idx_hi, offset, max_limit, *, cancel=None) -> {min,max,avg}
 iter_csv(primary, columns, idx_lo, idx_hi, offset, max_limit, now, *, cancel=None) -> Iterator[bytes]
 ```
-`get_handle` 保留為 `acquire_handle` 的相容別名直到 T4 改完（T3 決定何時移除，並同步 adapter）。`progress(stage, pct)`：stage ∈ `"hash"|"parse"|"lod"`，pct 0–100。meta 鍵與舊版相同，另加 `fileName`、`cacheVersion`(=`CACHE_VERSION`=1)。
+`get_handle` 保留為 `acquire_handle` 的相容別名直到 T4 改完（T3 決定何時移除，並同步 adapter）。`progress(stage, pct)`：stage ∈ `"hash"|"parse"|"lod"`，pct 0–100。meta 鍵與舊版相同，另加 `fileName`、`cacheVersion`(=`CACHE_VERSION`=2)。
 
 資料形狀（以 `來源_DLOG_Viewer/server/dlog_core.py` 實碼為準，寫在 `contracts.py`）：
-- `DlogMeta`（`meta.json`）：`tint` float 秒、`declaredTime` float 秒或 None、`nRecords` int（含 pre-trigger trailer）、`channelModels` 長度 4（索引 ch-1；無 `<model>` 時啟用聲道為 `"CH<n>"`、未啟用為 None）、`activeChannels` 升冪 int、`fields` `[[ch, "V"|"I"], ...]`（檔案順序；JSON 陣列）、`minmax` bool、`cacheVersion` int（T3 起）。
-- `OpenMeta`＝`DlogMeta`＋`handle`（sha1 hex 40 字）、`lodFactors` `{"level0":64,"level1":4096}`、`lodLayout: list[LodLayoutItem]`、`fileName`（basename）。LOD blob 順序：`activeChannels` 升冪 × V、I、P × level 0、1 × min、max，float32 LE；level0 長度 `max(1, ceil(n/64))`、level1 `max(1, ceil(len0/64))`。
+- `DlogMeta`（`meta.json`）：`tint` float 秒、`declaredTime` float 秒或 None、`nRecords` int（含 pre-trigger trailer）、`channelModels` 長度 4（索引 ch-1；`<model>` 只取該聲道自己的 `<channel>` 區塊；無 `<model>` 時啟用聲道為 `"CH<n>"`、未啟用為 None）、`activeChannels` 升冪 int、`fields` `[[ch, "V"|"I"], ...]`（檔案順序；JSON 陣列）、`minmax` bool、`cacheVersion` int（T3 起）。
+- `OpenMeta`＝`DlogMeta`＋`handle`（sha1 hex 40 字）、`lodFactors` `{"level0":64,"level1":4096}`、`lodLayout: list[LodLayoutItem]`、`fileName`（basename）。LOD blob 順序：`activeChannels` 升冪 × V、I、P × level 0、1 × min、max，float32 LE；level0 長度 `max(1, ceil(n/64))`、level1 `max(1, ceil(len0/64))`。LOD 與分桶的 min/max 略過 NaN（同 Viewer 的 `<`／`>` 掃描）；整桶皆 NaN → min=`+inf`、max=`-inf`（`CACHE_VERSION` 2 起）。
 - `Entry`：`meta: DlogMeta`、`dir: Path`、`V`／`I: {ch: float32 memmap[nRecords]}`（未記錄欄位為 0）、`lod`（鍵 `f"{key}_l{0|1}{min|max}"`）、`digest`（T3 起必有）。T3 可加 `_` 開頭的私有鍵，其他模組不得讀。
 - `CsvColumn`：`entry`、`kind ∈ V/I/P`、`ch` 1–4、`label`（`CSV_LABEL_FMT`，p→`File1`、c→`File2`）、`missing`（預設 False）。數值行為（解析、LOD、校正、分桶三條路徑、CSV 格式）**不得改變**（§8 parity）。
 
@@ -411,7 +413,7 @@ iter_csv(primary, columns, idx_lo, idx_hi, offset, max_limit, now, *, cancel=Non
 default_cache_root() -> Path   # Win %LOCALAPPDATA%\N6705C-SEQ\analysis-cache；mac ~/Library/Caches/N6705C-SEQ/analysis-cache；其他 $XDG_CACHE_HOME 或 ~/.cache/N6705C-SEQ/analysis-cache
 default_prefs_path() -> Path   # Win %APPDATA%\N6705C-SEQ\analysis_prefs.json；mac ~/Library/Application Support/N6705C-SEQ/analysis_prefs.json；其他 ~/.config/N6705C-SEQ/analysis_prefs.json
 ensure_dir(path) -> Path       # 建立並測試可寫，否則 CacheWriteError（訊息含路徑）
-sweep_tmp(cache_root) -> None  # 刪殘留 *.tmp-* 目錄與 *.part
+sweep_tmp(cache_root) -> None  # 刪殘留 *.tmp-* 目錄與 *.part；仍在執行的 pid 之 tmp 保留（Windows 用 ctypes OpenProcess，無法確定時視為存活）
 evict_lru(cache_root, max_bytes, pinned: set[str]) -> None
 atomic_write_bytes(path, data) -> int
 atomic_write_iter(path, chunks: Iterable[bytes], cancel=None) -> int

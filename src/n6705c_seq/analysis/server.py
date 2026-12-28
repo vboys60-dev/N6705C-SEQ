@@ -67,7 +67,10 @@ def _json_bytes(obj):
         if isinstance(v, (list, tuple)):
             return [finite(x) for x in v]
         return _clean(v)
-    return json.dumps(finite(obj), default=_json_default, allow_nan=False).encode("utf-8")
+    try:
+        return json.dumps(finite(obj), default=_json_default, allow_nan=False).encode("utf-8")
+    except RecursionError:
+        raise _bad("JSON nested too deeply")
 
 
 def _bad(text):
@@ -240,10 +243,17 @@ class _Handler(BaseHTTPRequestHandler):
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
+        # send(), not wfile.write(): sendall() loses the sent count when it times out.
         view = memoryview(body)
-        for start in range(0, len(body), _IO_CHUNK_BYTES):
+        while view:
             self._check_io(deadline)
-            self.wfile.write(view[start:start + _IO_CHUNK_BYTES])
+            try:
+                sent = self.connection.send(view[:_IO_CHUNK_BYTES])
+            except TimeoutError:
+                continue  # slow reader: retry until cancelled or past the deadline
+            if not sent:  # would otherwise busy-loop until the deadline
+                raise BrokenPipeError("socket connection broken")
+            view = view[sent:]
 
     def _json(self, obj, status=200):
         self._send(status, "application/json; charset=utf-8",
@@ -290,7 +300,7 @@ class _Handler(BaseHTTPRequestHandler):
         data = b"".join(self._body_parts(n))
         try:
             obj = json.loads(data.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise _bad("invalid JSON")
         if not isinstance(obj, dict):
             raise _bad("JSON object expected")
@@ -317,7 +327,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self):
         try:
             self._dispatch_request()
-        except (_IOStopped, TimeoutError, BrokenPipeError, ConnectionResetError):
+        except (_IOStopped, TimeoutError, ConnectionError):
             self.close_connection = True
 
     def _dispatch_request(self):
@@ -327,7 +337,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._route()
         except _HttpError as e:
             self._error(e)
-        except (_IOStopped, TimeoutError, BrokenPipeError, ConnectionResetError):
+        except (_IOStopped, TimeoutError, ConnectionError):
             raise
         except Exception as e:  # noqa: BLE001 - mapped per contract 3.2
             self._error(self._map(e))
@@ -598,7 +608,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise _HttpError(_E.TOO_LARGE, "markers file too large")
         try:
             data = json.loads(path.read_bytes().decode("utf-8"))
-        except ValueError:  # includes UnicodeDecodeError
+        except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError
             raise _HttpError(_E.FORMAT, "markers file is not UTF-8 JSON")
         self._json({"ok": True, "data": data})
 
@@ -606,15 +616,20 @@ class _Handler(BaseHTTPRequestHandler):
         app = self.app
         if self.command == "GET":
             try:
-                p = json.loads(app.prefs_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                with app.prefs_path.open("rb") as f:
+                    data = f.read(c.MAX_PREFS_BYTES + 1)
+                p = json.loads(data.decode("utf-8")) if len(data) <= c.MAX_PREFS_BYTES else None
+            except (OSError, ValueError, RecursionError):
                 p = None
             return self._json(p if _prefs_ok(p) else c.PREFS_DEFAULT)
         p = self._body_json(c.MAX_PREFS_BYTES)
         if not _prefs_ok(p):
             raise _bad("bad prefs structure")
+        data = _json_bytes(p)
+        if len(data) > c.MAX_PREFS_BYTES:  # \u escaping can grow it past what GET accepts
+            raise _HttpError(_E.TOO_LARGE, "prefs too large")
         app.storage.ensure_dir(app.prefs_path.parent)
-        app.storage.atomic_write_bytes(app.prefs_path, _json_bytes(p))
+        app.storage.atomic_write_bytes(app.prefs_path, data)
         self._json({"ok": True})
 
     do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _dispatch

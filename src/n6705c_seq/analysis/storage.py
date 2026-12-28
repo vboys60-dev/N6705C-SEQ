@@ -1,4 +1,6 @@
 """Process-local storage coordination and atomic file publication."""
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import re
@@ -80,11 +82,38 @@ def ensure_dir(path):
     return path
 
 
-def _pid_is_alive(pid):
-    # os.kill(pid, 0) is a POSIX existence probe. On Windows it can terminate
-    # a process, so conservatively retain residue when we cannot check safely.
-    if sys.platform == 'win32' or pid <= 0:
+def _win_pid_is_alive(pid):
+    # Only "no such process" or a real exit code means dead; any doubt keeps the residue.
+    if pid > 0xFFFFFFFF:
+        return True  # DWORD would silently truncate it to some other process's PID.
+    try:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
         return True
+
+
+def _pid_is_alive(pid):
+    if pid <= 0:
+        return True
+    # os.kill(pid, 0) is a POSIX existence probe. On Windows it can terminate a process.
+    if sys.platform == 'win32':
+        return _win_pid_is_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
