@@ -431,6 +431,7 @@ class _DlogBackend:
                         _transfer(checked, remote, part)
                     except BaseException as exc:
                         remember(exc)
+                        error.add_note(f"Native DLOG download failed; the recording may still be on the instrument as {remote} (this program did not delete it)")
                         raise
                     finally:
                         self._finishing()

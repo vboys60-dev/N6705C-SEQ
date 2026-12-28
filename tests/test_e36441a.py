@@ -530,3 +530,105 @@ def test_output_query_scpi_error_rejected_before_writes(monkeypatch):
     with pytest.raises(e36441a.PlanRejected, match="CH2.*SCPI output query error"):
         e36441a.run_rows([first, second], [replace(ROW, channel=1), replace(ROW, channel=6)])
     assert first.sent == second.sent == []
+
+
+def test_restore_write_failure_is_a_warning_when_confirmed_off(monkeypatch):
+    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
+    session = _FakeSession()
+    write = session.write
+    warnings = []
+
+    def fail(command):
+        if command.startswith("VOLT:SLEW:RIS INF"):
+            raise OSError("restore write failed")
+        write(command)
+
+    monkeypatch.setattr(session, "write", fail)
+    e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=warnings.append)
+
+    assert session.sent[-1] == "VOLT:MODE FIX,(@1)"
+    assert session.queries.count("OUTP? (@1)") == 2
+    assert len(warnings) == 1 and "VOLT:SLEW:RIS" in warnings[0]
+
+
+def test_restore_error_queue_is_reported(monkeypatch):
+    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
+    session = _FakeSession()
+    contexts = []
+    warnings = []
+
+    def check_errors(context=""):
+        contexts.append(context)
+        if context == "E36441A restore":
+            raise RuntimeError("-222,Data out of range")
+
+    monkeypatch.setattr(session, "check_errors", check_errors)
+    e36441a.run_rows([session], [replace(ROW, channel=1), replace(ROW, channel=2)],
+                     on_warning=warnings.append)
+
+    assert contexts.count("E36441A restore") == 1
+    assert len(warnings) == 1 and "-222" in warnings[0]
+
+
+def test_restore_warning_does_not_replace_primary(monkeypatch):
+    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
+    session = _FakeSession()
+    write = session.write
+
+    def fail_write(command):
+        if command.startswith("VOLT:SLEW:RIS INF"):
+            raise OSError("restore write failed")
+        write(command)
+
+    def fail_trigger(actions):
+        raise RuntimeError("trigger failed")
+
+    def fail_warning(text):
+        raise OSError("on_warning failed")
+
+    monkeypatch.setattr(session, "write", fail_write)
+    monkeypatch.setattr(e36441a, "fire_together", fail_trigger)
+    with pytest.raises(RuntimeError, match="trigger failed") as caught:
+        e36441a.run_rows([session], [replace(ROW, channel=1)], on_warning=fail_warning)
+    assert "on_warning failed" in " ".join(caught.value.__notes__)
+    assert session.queries.count("OUTP? (@1)") == 2
+
+
+def test_unconfirmed_off_message_includes_restore_errors(monkeypatch):
+    monkeypatch.setattr(e36441a.time, "sleep", lambda seconds: None)
+    session = _FakeSession()
+    write = session.write
+
+    def fail(command):
+        if command.startswith("VOLT:SLEW:RIS INF"):
+            raise OSError("restore write failed")
+        write(command)
+
+    monkeypatch.setattr(session, "write", fail)
+    monkeypatch.setattr(e36441a, "fire_together", lambda actions:
+                        session.answers.update({"OUTP? (@1)": "1"}))
+    with pytest.raises(e36441a.OutputsNotConfirmedOff, match="VOLT:SLEW:RIS INF"):
+        e36441a.run_rows([session], [replace(ROW, channel=1)])
+
+
+@pytest.mark.parametrize("command", ["VOLT:SLEW:RIS INF,(@1)", "VOLT:MODE FIX,(@4)"])
+def test_off_resources_restore_failure_warns_and_closes(monkeypatch, command):
+    session = _FakeSession()
+    write = session.write
+    closed = []
+    warnings = []
+
+    def fail(value):
+        if value == command:
+            raise OSError("restore write failed")
+        write(value)
+
+    monkeypatch.setattr(session, "write", fail)
+    monkeypatch.setattr(session, "close", lambda: closed.append(True), raising=False)
+    monkeypatch.setattr(e36441a, "_sessions", lambda *args: [session])
+    monkeypatch.setattr(e36441a, "Session", lambda transport: transport)
+    e36441a.off_resources(["fake"], on_warning=warnings.append)
+
+    assert len(warnings) == 1 and command in warnings[0]
+    assert session.queries == [f"OUTP? (@{ch})" for ch in range(1, 5)]
+    assert closed == [True]

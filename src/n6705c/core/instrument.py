@@ -173,8 +173,15 @@ class N6705C:
 
     # -- Basic control ------------------------------------------------------
 
+    def _per_channel(self, query: str, channels: list[int]) -> list[float]:
+        """One value per channel, or raise: a short reply must not drop channels."""
+        values = self.session.query_floats(f"{query} {format_channel_list(channels)}")
+        if len(values) != len(channels):
+            raise ValueError(f"{query} returned {len(values)} values for {len(channels)} channels {channels}")
+        return values
+
     def output_state(self, channels: list[int]) -> dict[int, bool]:
-        values = self.session.query_floats(f"OUTP? {format_channel_list(channels)}")
+        values = self._per_channel("OUTP?", channels)
         return dict(zip(channels, (bool(v) for v in values)))
 
     def set_output(self, channels: list[int], on: bool) -> None:
@@ -206,24 +213,20 @@ class N6705C:
                 log.exception("emergency stop: %s failed", command)
 
     def measure_voltage(self, channels: list[int]) -> dict[int, float]:
-        values = self.session.query_floats(f"MEAS:VOLT? {format_channel_list(channels)}")
+        values = self._per_channel("MEAS:VOLT?", channels)
         return dict(zip(channels, values))
 
     def measure_current(self, channels: list[int]) -> dict[int, float]:
-        values = self.session.query_floats(f"MEAS:CURR? {format_channel_list(channels)}")
+        values = self._per_channel("MEAS:CURR?", channels)
         return dict(zip(channels, values))
 
     def operation_status(self, channels: list[int]) -> dict[int, OperationStatus]:
-        values = self.session.query_floats(
-            f"STAT:OPER:COND? {format_channel_list(channels)}"
-        )
+        values = self._per_channel("STAT:OPER:COND?", channels)
         return dict(zip(channels, (OperationStatus(int(v)) for v in values)))
 
     def questionable_status(self, channels: list[int]) -> dict[int, QuestionableStatus]:
         """Why an output is disabled or limited -- including OSC."""
-        values = self.session.query_floats(
-            f"STAT:QUES:COND? {format_channel_list(channels)}"
-        )
+        values = self._per_channel("STAT:QUES:COND?", channels)
         return dict(zip(channels, (QuestionableStatus(int(v)) for v in values)))
 
     def clear_protection(self, channels: list[int]) -> None:

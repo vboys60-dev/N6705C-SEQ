@@ -1164,3 +1164,113 @@ def test_unplanned_output_on_does_not_block_and_hold_dc_rerun_is_rejected(monkey
         run_plan(group, [row(1)])
     assert writes == []
     assert group.output_state([1, 2]) == {1: True, 2: True}
+
+
+def test_failed_capture_fetch_switches_off_even_with_hold_dc(monkeypatch):
+    group = demo(1)
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("fetch timed out")
+
+    monkeypatch.setattr(group.instruments[0].session, "query_binary", timeout)
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert "fetch timed out" in capture["error"]
+    assert group.output_state([1]) == {1: False}
+
+
+def _real32_block(count: int, value: float = 1.25) -> bytes:
+    import numpy as np
+
+    payload = np.full(count, value, dtype="<f4").tobytes()
+    length = str(len(payload)).encode("ascii")
+    return b"#" + str(len(length)).encode("ascii") + length + payload + b"\n"
+
+
+def test_capture_fetch_empty_block_switches_off_with_hold_dc(monkeypatch):
+    group = demo(1)
+    monkeypatch.setattr(group.instruments[0].session, "query_binary", lambda cmd: b"#10\n")
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert "error" in capture
+    assert 1 not in capture
+    assert group.output_state([1]) == {1: False}
+
+
+@pytest.mark.parametrize("bad_tail", [
+    lambda valid: valid.rstrip(b"\n") + b"," + valid,
+    lambda valid: valid.rstrip(b"\n") + b"junk\n",
+    lambda valid: valid.rstrip(b"\n") + b"#10\n",
+])
+def test_capture_fetch_rejects_extra_blocks_and_trailing_garbage(monkeypatch, bad_tail):
+    from n6705c_seq.execute import CAPTURE_POINTS
+
+    group = demo(1)
+    raw = bad_tail(_real32_block(CAPTURE_POINTS))
+    monkeypatch.setattr(group.instruments[0].session, "query_binary", lambda cmd: raw)
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert "expected exactly one capture block" in capture["error"]
+    assert 1 not in capture
+    assert group.output_state([1]) == {1: False}
+
+
+@pytest.mark.parametrize("count", [5999, 6001])
+def test_capture_fetch_rejects_wrong_sample_count(monkeypatch, count):
+    from n6705c_seq.execute import CAPTURE_POINTS
+
+    group = demo(1)
+    raw = _real32_block(count)
+    monkeypatch.setattr(group.instruments[0].session, "query_binary", lambda cmd: raw)
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert f"expected {CAPTURE_POINTS} samples, got {count}" in capture["error"]
+    assert 1 not in capture
+    assert group.output_state([1]) == {1: False}
+
+
+def test_capture_fetch_scpi_error_after_valid_binary_switches_off(monkeypatch):
+    from n6705c_seq.execute import CAPTURE_POINTS
+
+    group = demo(1)
+    inst = group.instruments[0]
+    fake = inst.session._transport
+    valid = _real32_block(CAPTURE_POINTS)
+
+    def fetch_with_error(command):
+        fake.errors.append((-230, "Data corrupt or stale"))
+        return valid
+
+    monkeypatch.setattr(inst.session, "query_binary", fetch_with_error)
+    capture = {}
+    run_plan(group, [row(1, high=1.5)], hold_dc=True, capture=capture)
+    assert "-230" in capture["error"]
+    assert 1 not in capture
+    assert not fake.errors
+    assert group.output_state([1]) == {1: False}
+
+
+def test_capture_fetch_keeps_earlier_channel_and_stops_before_later_channels(monkeypatch):
+    from n6705c_seq.execute import CAPTURE_POINTS
+
+    group = demo(1)
+    inst = group.instruments[0]
+    valid = _real32_block(CAPTURE_POINTS, 1.5)
+    queried = []
+
+    def fetch(command):
+        queried.append(command)
+        if command == "FETC:ARR:VOLT? (@1)":
+            return valid
+        if command == "FETC:ARR:VOLT? (@2)":
+            return b"#10\n"
+        raise AssertionError(f"unexpected fetch after CH2 failure: {command}")
+
+    monkeypatch.setattr(inst.session, "query_binary", fetch)
+    capture = {}
+    run_plan(group, [row(1, high=1.5), row(2, high=1.5), row(3, high=1.5)], hold_dc=True, capture=capture)
+    assert queried == ["FETC:ARR:VOLT? (@1)", "FETC:ARR:VOLT? (@2)"]
+    assert 1 in capture and len(capture[1][1]) == CAPTURE_POINTS
+    assert 2 not in capture and 3 not in capture
+    assert capture["error"].startswith("CH2:")
+    assert not any(group.output_state([1, 2, 3]).values())

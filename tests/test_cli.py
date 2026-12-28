@@ -142,3 +142,16 @@ def test_e36441a_ctrl_c_reports_interrupt(monkeypatch, capsys):
     monkeypatch.setattr(cli, "run_resources", interrupt)
     assert cli._run_e36441a(SimpleNamespace(resource=["x"], hold_dc=False, backend=None, timeout=1000), []) == 130
     assert "interrupted" in capsys.readouterr().err
+
+
+def test_e36441a_restore_warning_printed_and_completes(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from n6705c_seq import cli
+
+    def run(*args, **kwargs):
+        kwargs["on_warning"]("restore problem")
+
+    monkeypatch.setattr(cli, "run_resources", run)
+    args = SimpleNamespace(resource=["x"], hold_dc=False, backend=None, timeout=1000)
+    assert cli._run_e36441a(args, []) == 0
+    assert "WARNING: restore problem" in capsys.readouterr().out

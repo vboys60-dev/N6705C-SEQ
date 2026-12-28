@@ -2,7 +2,7 @@
 
 多台 N6705C 的**上電時序**工具。讀 CSV 表（每通道：延遲、低/高電壓、上升/維持/下降時間），在多台主機上依表上電。設計兩台（8 通道），程式不限台數。
 
-最後更新：2026-12-12　`main` 3276de6（PR #64 之後）；**開輸出前檢查在 PR #65（`fix/preoutput-checks`，未合併，卡 `EMUL?` 實機驗證，§0.1）**。pytest 1854 過／7 跳過（PR #65 分支）；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
+最後更新：2026-12-28　`main` 3276de6（PR #64 之後）。**兩個未合併的堆疊 PR**：#65（`fix/preoutput-checks`，卡 `EMUL?` 實機驗證 G0）→ #66（`fix/review-followups`，base 是 #65，已完成 Wave 0 W0-N1 並通過 Claude Opus High 驗收）。pytest 1882 過／7 跳過（#66 分支）；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
 
 | 區塊 | 狀態 |
 |---|---|
@@ -24,9 +24,20 @@
 5. `hw_arb_results/`、`hw_list_results/` 是實機輸出資料夾，不要 commit。
 6. 新工作一律從 `main` 開。本機 `test/record-enabled` 分支已無用（旗標已在 main 開啟），可刪（等使用者同意）。
 
-## 0.1 進行中：`fix/preoutput-checks`（2026-12-12）
+## 0.1 進行中：PR #65 → #66（2026-12-28）
 
-Opus＋Codex astra 全專案審查後修 4 項開輸出前的安全問題；本檔的壓縮改版（原在 `docs/handoff-compress` 53e9696）也併在這個工作樹。**全部未 commit。**
+**接手順序**：① 跑下方 `EMUL?`／`FUNC?` 實機查詢（G0）→ ② 合併 #65 → ③ #66 的 base 改成 `main` 後合併 → ④ 依 `docs/review-remediation-plan.md` 進入 Wave 1–3（整合 §5 T5／T6／T9）。合併要等使用者明說。
+
+### #66（`fix/review-followups`，僅模擬器驗證）
+
+- **W0-N1（2026-12-28，Claude Opus High 驗收 PASS）**：`execute._fetch` 改用 `parse_definite_block`，加入 `check_errors`、尾端多餘區塊／雜訊拒絕與樣本點數（`CAPTURE_POINTS`）檢查；`hw_list_check.align_capture` 暫設並保證復原 `CAPTURE_POINTS`（預留 `stop=None`）。
+- 擷取讀回失敗一律關輸出（含 `hold_dc`／`hold_last`），已讀通道保留並停止後續通道讀取，GUI 警告。
+- 逐通道查詢回覆數量不符改 raise；DLOG 下載失敗訊息帶遠端路徑；E36441A restore 失敗顯示警告。
+- 2026-12-14 全專案審查（Codex astra＋Opus 對辯）無 CRITICAL；跨程序互斥列已知限制（§5）。**2026-12-28 使用者裁決**：LOD 邊界峰值暫不修改（`compute_stats` 與放大原始點均精確）；E36441A `OUTP:DEL:RISE?` 先於 `hw_e36441a_check.py` 實機探測、暫不硬性拒絕；根目錄 `報告分析升級版/` 維持不動。
+
+### #65（`fix/preoutput-checks`）
+
+開輸出前的 4 項安全檢查：
 
 - SMU 通道：`FUNC?` 須為 `VOLT`、`EMUL?` 須為 `PS4Q／PS2Q／PS1Q`，否則拒絕。
 - 計畫通道 `OUTP?` 須為 0（N6705C、E36441A）；`hold_dc` 後要先「全部關閉」才能再執行。
@@ -88,7 +99,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - **通道號不連續**：雙寬 N6785A 佔兩插槽（CH1、CH3），`SYST:CHAN:COUN?` 是**模組數**。`probe()` 掃 CH1–4，用 `SYST:CHAN:MOD? (@n);:SYST:ERR?` 一次問完（缺號立即回 `-222`，不必等逾時）。
 - **`*IDN?` 型號欄位在 N6752A（F.1.1.0）是固定亂碼**：pyvisa `encoding` 設 latin-1 繞過。
 - **擷取實測波形**：`INIT:ACQ` 在 ARB 啟動**前**；`INIT:TRAN` 後立刻 `*TRG`，記錄完成**再** `OUTP OFF`；每通道 6000 點；模擬器只擷取到 0 V。**取樣設定會留在儀器上**，之後 `MEAS:VOLT?` 會跑滿整個視窗（60 s 波形約 72 s）：本程式在 N6705C 不送 `MEAS`，寫實機腳本要避開，逾時放棄會讓 USB 卡到要重插。
-- **維持高點 DC**（`--hold-dc`）：改 `RampArb`，結束後**不關輸出**（出錯或停止仍強制關）。
+- **維持高點 DC**（`--hold-dc`）：改 `RampArb`，結束後**不關輸出**（出錯或停止仍強制關；**擷取讀回失敗也關**，已讀到的通道保留，GUI 顯示警告，2026-12-14）。
 - **韌體差異（E.02.09）**：`TRIG:ARB:SOUR` 整台共用，帶通道清單會 `-108`（`_set_arb_source_imm` 先試帶、再試不帶）；序列長度查詢是 `ARB:SEQ:LENG?`；`OUTP:COUP:CHAN` 查詢與設定都不帶括號。
 - **GUI**：執行時才連線、跑完就關（VISA session 非執行緒安全）；執行中拒絕關窗；設定存 `~/.n6705c_seq_gui.json`。「全部關閉」逐台獨立、有盲關退路。Python／JS 原始碼不得有 CJK（測試守著，翻譯在 `i18n.py`）。內容超高時 `fitZoom` 以 CSS `zoom`（0.5–1）縮小，Windows WebView2 下未驗。
 - **發佈（Windows 11）**：推 `v*` tag 才建 Release（改 `pyproject.toml` version → `git tag vX.Y.Z && git push origin vX.Y.Z`），最新 `v0.2.0` pre-release。**USB 需另裝 Keysight IO Libraries 或 NI-VISA**，LAN 走內含 `pyvisa-py`。詳見 `HANDOFF_WINDOWS.md`。
@@ -114,6 +125,9 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
   - T9：本檔其餘過時敘述、README `--resume`、§13.5 同步清單加 `arb/sequence.py`、`HANDOFF_WINDOWS.md` 第 99、101 行的 `RECORD_ENABLED=False`。
 - 不做：連線逾時期間、單一 block 寫到一半的停止（pyvisa 卡 C 層，不能從別的執行緒關 session）。
 - 實機待驗：EMUL（擋 #65）、H-R（擋 T8）、H-S（2 步 sequence 無多餘預設步驟）、H-C、H-E（E36441A 全通道關）、H-G（兩台停止）、H8。
+
+**已知限制（2026-12-14 審查，不修）**
+- **沒有跨程序儀器互斥**：GUI＋CLI（或兩個實例）同時操作同一台時，一邊的 V／I 可能在另一邊 `OUTP ON` 前被覆寫（前提是 VISA 連線允許多個 session，未實機驗證；`transport.open_resource` 不要求獨占，GUI gate 只管自己的行程）。**同一台儀器一次只開一個控制程式。** 若日後加鎖：不可讓殘留鎖擋住「全部關閉」；前面板／BenchVue 仍不受保護。
 
 **2026-12-12 審查剩下未修（皆低）**
 - 兩台時第一台開輸出期間按停止，第二台仍收到 `OUTP ON` 才關（`execute._apply_levels`；與 §14「`OUTP ON` 前都檢查」不符，修法：逐台迴圈前檢查，不改 core `set_output`）。
@@ -216,6 +230,7 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 ```
 
 自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`arb/multi.py`、`arb/runner.py`。
+`instrument.py`：OUTP?／MEAS:VOLT?／MEAS:CURR?／STAT:OPER:COND?／STAT:QUES:COND? 回覆數量不符改 raise ValueError（`_per_channel`，fix/review-followups）。
 
 ## 14. 審查與修復（PR #31–#64）
 

@@ -219,6 +219,21 @@ def test_three_second_stop_roundtrip_and_concurrent_snapshot(rig):
     assert all(b - a >= 0.48 for a, b in zip(continuous, continuous[1:]))
 
 
+def test_download_failure_reports_remote_path_and_preserves_failure_code(rig, clock):
+    from n6705c_seq.web_record import _failure_code
+
+    rig.cfg["duration_s"] = 1
+    original = OSError("download failed")
+    rig.transport.download_error = original
+    with pytest.raises(OSError) as caught:
+        rig.build().run(clock, lambda status: None)
+    assert caught.value is original
+    notes = " ".join(caught.value.__notes__)
+    assert rig.transport.fake.dlog_file in notes
+    assert "may still be" in notes
+    assert _failure_code(caught.value, "fetch") is c.RecordCode.FETCH
+
+
 def test_download_failure_keeps_remote_and_part_and_original_cause(rig, clock):
     rig.cfg["duration_s"] = 1
     original = OSError("download failed")
