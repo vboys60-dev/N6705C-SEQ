@@ -118,6 +118,7 @@ def test_align_metrics_missing_edge(missing_round, channel):
 def test_align_demo_short_records(tmp_path, monkeypatch):
     group = hw.InstrumentGroup.demo(frames=1, slots=hw.execute.DEMO_SLOTS)
     original = hw.execute._arm_capture
+    monkeypatch.setattr(hw.execute, "CAPTURE_POINTS", 6000)
     period = round(0.01 / hw.DWELL) * hw.DWELL
     tint = hw.execute.CAPTURE_STEP
     points = math.floor((period - 0.002) / tint)
@@ -144,6 +145,7 @@ def test_align_demo_short_records(tmp_path, monkeypatch):
         hw.align(group, tmp_path)
         assert run_count == 2
         assert hw.execute._arm_capture is original
+        assert hw.execute.CAPTURE_POINTS == 6000
         commands = [h.text for h in group.instruments[0].session.history if h.direction == "->"]
         for prefix, values in (
             ("SENS:SWE:OFFS:POIN", offsets),
@@ -182,13 +184,17 @@ def test_align_demo_short_records(tmp_path, monkeypatch):
 def test_align_failure_restores_arm_and_turns_outputs_off(tmp_path, monkeypatch):
     group = hw.InstrumentGroup.demo(frames=1, slots=hw.execute.DEMO_SLOTS)
     original_arm = hw.execute._arm_capture
+    monkeypatch.setattr(hw.execute, "CAPTURE_POINTS", 6000)
     original_start = hw.execute.start_together
+    period = round(0.01 / hw.DWELL) * hw.DWELL
+    expected_points = math.floor((period - 0.002) / hw.execute.CAPTURE_STEP)
     calls = 0
 
     def fail_second_start(*args, **kwargs):
         nonlocal calls
         calls += 1
         assert hw.execute._arm_capture is not original_arm
+        assert hw.execute.CAPTURE_POINTS == expected_points
         assert all(group.output_state([1, 2, 3, 4]).values())
         if calls == 2:
             raise RuntimeError("injected align failure")
@@ -200,9 +206,27 @@ def test_align_failure_restores_arm_and_turns_outputs_off(tmp_path, monkeypatch)
             hw.align(group, tmp_path)
         assert calls == 2
         assert hw.execute._arm_capture is original_arm
+        assert hw.execute.CAPTURE_POINTS == 6000
         assert not any(group.output_state([1, 2, 3, 4]).values())
     finally:
         group.close()
+
+
+def test_align_capture_restores_capture_points_and_accepts_stop_kwarg(monkeypatch):
+    import inspect
+
+    original_arm = hw.execute._arm_capture
+    monkeypatch.setattr(hw.execute, "CAPTURE_POINTS", 6000)
+    with pytest.raises(RuntimeError, match="boom"):
+        with hw.align_capture(0, 123, hw.execute.CAPTURE_STEP):
+            assert hw.execute.CAPTURE_POINTS == 123
+            sig = inspect.signature(hw.execute._arm_capture)
+            assert "stop" in sig.parameters
+            assert sig.parameters["stop"].kind is inspect.Parameter.KEYWORD_ONLY
+            assert sig.parameters["stop"].default is None
+            raise RuntimeError("boom")
+    assert hw.execute._arm_capture is original_arm
+    assert hw.execute.CAPTURE_POINTS == 6000
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("injected capture failure"), KeyboardInterrupt()])

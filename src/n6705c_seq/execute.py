@@ -19,7 +19,7 @@ from n6705c.core.arb.models import ArbLimits
 from n6705c.core.capability import SMU_MODELS
 from n6705c.core.group import MAX_FRAMES, GlobalChannel, InstrumentGroup
 from n6705c.core.instrument import N6705C
-from n6705c.core.parsing import decode_real32, split_block_list
+from n6705c.core.parsing import decode_real32, parse_definite_block
 from n6705c.core.scpi import format_channel_list, parse_channel_list
 from n6705c.core.session import ScpiError
 from n6705c.core.status import OperationStatus
@@ -526,8 +526,16 @@ def _fetch(group: InstrumentGroup, functions, tint: float, out: dict) -> None:
     for fn in functions:
         instrument, local = group.instrument_for(fn.channel)
         try:
-            raw = instrument.session.query_binary(f"FETC:ARR:VOLT? (@{local})")
-            out[fn.channel] = (tint, decode_real32(split_block_list(raw)[0], "SWAP").tolist())
+            command = f"FETC:ARR:VOLT? (@{local})"
+            raw = instrument.session.query_binary(command)
+            instrument.session.check_errors(command)
+            payload, end = parse_definite_block(raw)
+            if raw[end:].strip():
+                raise ValueError("expected exactly one capture block")
+            volts = decode_real32(payload, "SWAP")
+            if volts.size != CAPTURE_POINTS:
+                raise ValueError(f"expected {CAPTURE_POINTS} samples, got {volts.size}")
+            out[fn.channel] = (tint, volts.tolist())
         except Exception as exc:  # noqa: BLE001
             out["error"] = f"CH{fn.channel}: {exc}"
             return

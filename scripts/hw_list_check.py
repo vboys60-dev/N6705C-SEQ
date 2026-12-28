@@ -169,8 +169,9 @@ def align_metrics(t1, t256, period, dwell):
 def align_capture(offset_points, points, tint):
     """Temporarily configure the short align record through the existing run path."""
     original = execute._arm_capture
+    original_points = execute.CAPTURE_POINTS
 
-    def arm(group, functions, window):
+    def arm(group, functions, window, *, stop=None):
         for instrument, channels in execute._frames(group, functions):
             chan = execute.format_channel_list(channels)
             session = instrument.session
@@ -187,13 +188,15 @@ def align_capture(offset_points, points, tint):
             session.write_checked(f"INIT:IMM:ACQ {chan}")
         return tint
 
-    # Keep execute.py unchanged: run_functions resolves this global; its tint *
-    # CAPTURE_POINTS wait is safe because both short records finish before ARB ends.
+    # Keep execute.py unchanged: run_functions resolves both globals so the
+    # capture wait and sample-count check match the short align record.
     try:
         execute._arm_capture = arm
+        execute.CAPTURE_POINTS = points
         yield
     finally:
         execute._arm_capture = original
+        execute.CAPTURE_POINTS = original_points
 
 
 def align(group, out):
