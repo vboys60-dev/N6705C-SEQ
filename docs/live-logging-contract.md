@@ -1,37 +1,8 @@
-# 即時資料錄製與 ARB 修補｜Wave 0 T0 契約 v1
+# 即時資料錄製與 ARB 修補｜介面契約（v1）
 
-日期：2026-11-17；2026-11-18 更新 B-ELOG 第 1–4 步。使用者已授權「開工 Wave 0」及 B-ELOG，後者授權與 H0 限制見 C11。
-數字與型別以 `src/n6705c_seq/record/contracts.py` 為準；語意以本文件為準。
-analysis 的 wire 型別另在 `analysis/contracts.py`。衝突、缺少字串或需要跨界改檔時回報 T0，不能各自改介面。
+數字與型別以 `src/n6705c_seq/record/contracts.py` 為準；語意以本文件為準（analysis wire 型別另見 `analysis/contracts.py`）。
 
-錄製放在 DLOG Viewer 分頁的「錄製」模式，與「檢視」互斥。v1 單台、單 worker，只有量測紀錄，不開關輸出、不執行 ARB、不送 `*RST`；邊上電邊錄留 P4。B-ELOG 與 B-DLOG 並存，預設 elog；H0 仍 INCONCLUSIVE，使用者於 2026-11-18 授權開工 B-ELOG（見 C11）。B-DLOG 僅 demo 提供約 40 Hz MEAS 預覽；A1 完成後才開始 P2。
-`analysis/*` 不得 import `record` 或 `n6705c`；`record` 不得 import `analysis`、`webgui`、`webview`、`web_*`。寫檔器與快照只用 stdlib／numpy；contracts 只用 stdlib。
-
-## 讀碼核對 F1–F17（不是實機驗收）
-
-| 項 | 實際核對與結論 |
-|---|---|
-| F1 | `gate.py` 的 reserve 只接受 power；新進 analysis 要 idle。**修正文句**：`enter` 在已是 analysis 時會回同一 gen（冪等），並非完全只接受 idle。現有轉移足夠；**gate.py 不改**，G 補 C3 測試。HANDOFF §13.1 的「需調整」以 §13.6 及此結論為準 |
-| F2 | `untimed` 原子檢查 owner 並改 epoch；`finishing` 重設 timer。契約原先只列三個主工作，C4 正式擴充錄製與下載 |
-| F3 | power 時 `on_closing()` 回 power；`webgui._on_closing()` 回 False。錄製沿用，收尾也不能關窗 |
-| F4 | `issue_grant` 檢查 analysis/gen；Viewer 的 open_result 必須配 pendingReplies；所以新增 C1 的 record_load 和 C2 的 open_push，不能冒用 open_result |
-| F5 | analysis/contracts 為凍結契約；T0 只改授權的訊息區和計時註解，SELFTEST tuple 不動 |
-| F6 | 公開 Api 集合與 selftest 分類都受測試約束；G 必須同次加入六方法、精確集合及兩個 tuple，T0 不提前分類 |
-| F7 | `test_webgui.py` 掃描 CJK 和翻譯 key；新增字串集中 i18n，既有 key 不改 |
-| F8 | analysis 邊界測試只允許 stdlib、numpy、analysis 子套件；錄製在外部，往返解析只在測試 import analysis.core |
-| F9 | 現有 stop join 後無條件清 thread、sink 拋錯被吞；**補充**：現有 recorder 本身根本不保證送 ABOR，必須由呼叫者另呼叫 session.stop；C7 改由同 worker 保證送出。為配合 C4，C1 新增 keyword-only on_cleanup 及 fetch max_records；只用既有介面無法在阻塞 run 的尾段之前回調 gate |
-| F10 | DlogSession.start 無條件 RUNNING；retrieve 在 dlog transfer 失敗後仍刪兩檔；transfer 整塊載入記憶體。C8 修狀態及刪除語意，C13 限大小 |
-| F11 | parsing.FIELD_ORDER 是 I_avg/min/max 再 V_avg/min/max，chunk.data 為依通道分開的矩陣；Viewer 每個 channel 是 V,I。W 必須重排，不能只交換整塊通道 |
-| F12 | parse_dlog 把兩個 UInt32 合讀為 >Q，將 write 後尾段置前。實際執行 3×8 合成 float32：trigger=0,write=3 和 write=0 的 V1 均為 [0,8,16]；write=1 為 [8,16,0]。**限定**：零筆會報 No records；半筆僅被現有 parser 忽略，不等於安全恢復；recover 仍必須驗旁檔並截尾。trigger≠0 的一般檔仍不受本契約保證 |
-| F13 | fake 的未知指令加 -113，沒有 ARB source／slew handler；DLOG 目前是 placeholder。A1／B-DLOG 分波修改 |
-| F14 | start_together 只有 TRIG:TRAN:SOUR IMM → INIT:TRAN；A1 補 ARB source 和查錯，真機因果仍未證實。**規劃的簡單插入不足**：run_functions 先在 :315 的 _apply_levels 開輸出，再於 :322 呼叫 start_together；只在後者補指令不能滿足「被拒須在開輸出前中止」，A1 要將 source 準備與 INIT 分開，或以新增 keyword-only callback 把開輸出安排在 source 查錯之後、INIT 之前，保持既有位置參數相容 |
-| F15 | spec 只收集 analysis 子模組（另有 VISA/USB 隱藏依賴）；package-data 已有 web/*，D 加 record collect_submodules |
-| F16 | app.poll 對未知事件直接 emit，故 record 事件可接入，**app.js 不改**。規劃說所有 section 都空不精確：analysis-tab 已有警告與 iframe，K 保留並加面板。power 時資源輸入不一定全反灰，bridge 必須複製本次 resources/config，不能依賴畫面鎖定 |
-| F17 | 現有 tests 沒有 tests/core 的 elog/dlog/arb 測試。未來 core 測試各用唯一 basename，C1 故障注入用 wrapper，不改 fake |
-
-另一處規劃不一致：C2 型別沒有 `RecordStatus.running`。**固定依 `state in ACTIVE_STATES` 判斷**（starting/running/stopping），K/J 不讀不存在的 running 欄位。`App.recordPane.running()` 是 JS 的方法，回上述布林。
-
-範本 `tests/analysis/fixtures/default_20260803_092740.dlog`：UTF-8 標頭到 `</dlog>\n` 共 **3968 bytes**，之後 `>II=(0,81380)`；資料區 **2,604,160 bytes** = 81380×8×4；tint=0.00098303996、time=80、4 個 N6762A、sense_minmax=0。標頭有 `<ident><model>`、channel/frame/gui_chan/gui_frame；option 內 `<1ua>` 等標籤並非嚴格 XML 合法名稱，不能假設整個範本能用標準 XML parser 往返。
+錄製位於 DLOG Viewer 分頁的「錄製」模式，與「檢視」及電源執行互斥。v1 單台、單 worker，只做量測紀錄，不開關輸出、不執行 ARB、不送 `*RST`；B-ELOG（預設）與 B-DLOG 並存。`analysis/*` 不得 import `record` 或 `n6705c`；`record` 不得 import `analysis`、`webgui`、`webview`、`web_*`；寫檔器與快照只用 stdlib／numpy；`contracts.py` 只用 stdlib。狀態判斷固定依 `state in ACTIVE_STATES`（`starting`/`running`/`stopping`）。
 
 ## C1 bridge：六個公開方法與所有權
 
@@ -280,83 +251,21 @@ A1 在 `start_together` 的 INIT 前送 `TRIG:ARB:SOUR IMM,(@...)` 並 write_che
 
 所有錄製 shell 字串文字只放在 `i18n.STRINGS`（zh/en）；`contracts.I18N_KEYS: frozenset[str]` 只列完整 key 清單，`record/*.py` 不放中文。涵蓋模式、機台/通道/V/I/週期/時長、開始停止/另存/載入、狀態六種、elapsed/records/gaps、preview/note/軸/檔名、全部錯誤，以及 ARB slew_warning。測試驗各 key 都存在於 i18n.STRINGS 且兩語 placeholder 相同，不在 contracts 複製翻譯；slew_warning 的欄位語意依 C9。J/K/G/A1 只引用它們或既有 key，缺字串回 T0。Viewer 自有字典依 V 的界線維護。新 web 檔案仍不得含 CJK。
 
-## C11 H0 判定準則與 B-ELOG 開工授權
+## C11 H0 判定準則與實測常數
 
-**PASS** 需要同時滿足：
-1. 用 1 通道 1 ms、以及 4 通道 V+I 在最短週期（819.2 µs）兩種設定，每 250 ms 讀一次，USB 和 LAN 各連續錄 ≥ 1 h：
-   - `records_received` 和 `records_produced` 的差不超過 1 個讀取間隔的筆數
-   - 沒有發生溢位
-   - 積壓超過 2 個讀取間隔的筆數時，從沒讀到 0 筆
-2. `stall` 停 5 s 後，資料一筆不少。
-3. `tail` 子項能判定兩種尾段策略中哪一種能拿到完整尾段。
+**PASS 門檻**：1 通道 1 ms 與 4 通道 V+I（819.2 µs），每 250 ms 讀取，USB 與 LAN 各連續錄 ≥ 1 h 且無溢位、筆數差 ≤ 1 讀取間隔、積壓中不讀到 0 筆、`stall` 5 s 不掉筆。目前僅完成 USB 實機（最長 ~16 min），LAN 與 ≥ 1 h 仍待補驗（見 `HANDOFF.md` §13.4）。
 
-**FAIL**：§4.0.2 的現象（積壓中讀到 0 筆，或回 4 bytes 空區塊）能重現，而且單改一個變數（首讀時機、格式、要求筆數）都避不掉。結果是走 B-DLOG。
-
-**PASS 但需要調參數**：例如要求筆數必須小於 16384 才正常。這種情況把那個值寫進契約常數，然後走 B-ELOG。
-
-上述 §4.0.2 指 HANDOFF 引用的舊專案紀錄，不是本文件章號。未滿 PASS 又未證明 FAIL 時為 INCONCLUSIVE，不能擅自選 B-ELOG 或打開旗標。H0 scripts 只產證據，實測由使用者做。
-
-**2026-11-18 狀態與授權**：H0 仍為 **INCONCLUSIVE**；長測證據只有 USB、CH2 單通道、15 分鐘（HANDOFF §13.9 第 8 項），不滿上述 PASS 門檻。使用者於 **2026-11-18 授權開工 B-ELOG**，第 1–4 步已完成；此授權不代表 H0 PASS 或開啟功能旗標。LAN、多通道、≥1 h 為已知風險；B-ELOG backend 仍待 HANDOFF §13.10 的 H1–H8 實機驗收。
-
-常數與證據範圍（不得把預設值當作 USB／LAN 長錄結論）：
-
-| 常數 | 預設 | H0 回填 |
+| 常數 | 預設 | 說明 |
 |---|---|---|
-| ELOG_TAIL | drain_then_abort | E.02.09 ABOR 後 FETC 回 +303；backend 固定此策略，仍有尾段少 1–2 筆限制 |
-| ELOG_FETCH_RECORDS | 16384 | 每次讀取的要求上限（必要時更小） |
-| ELOG_FETCH_INTERVAL_S | 0.250 | 通過 USB/LAN 長錄的間隔 |
+| `ELOG_TAIL` | `drain_then_abort` | E.02.09 ABOR 後 FETC 回 +303；收尾先 drain 再 ABOR（尾段少 1–2 筆） |
+| `ELOG_FETCH_RECORDS` | `16384` | 每次讀取上限 |
+| `ELOG_FETCH_INTERVAL_S` | `0.250` | 讀取間隔（秒） |
 
 ## C12 功能旗標
 
-`RECORD_ENABLED=True` 是唯一來源，record_meta.enabled 下發；不加入 CONFIG_KEYS、不改 ANALYSIS_ENABLED/LIST_VERIFIED。2026-12 使用者裁決啟用。
+`RECORD_ENABLED=True`（唯一來源，`record_meta.enabled` 下發；不加入 `CONFIG_KEYS`、不改 `ANALYSIS_ENABLED`／`LIST_VERIFIED`）。
 
-## C13 H0 FAIL 的 DLOG 上限
+## C13 DLOG 退路大小上限
 
-`DLOG_FALLBACK_MAX_BYTES=256*1024**2`，本契約將「256 MB」固定為 **268435456 bytes（256 MiB）**，含標頭與 8-byte 索引，僅 B-DLOG 生效。開始前保守估計 `ceil(duration_s/period_s)*n_fields*4 + 1 MiB + 8`；大於上限即 bad_config，不能先錄再期待記憶體夠。設定讀回實際 period/duration 後再估一次，不通過就不能 INIT。固定 sense_minmax=0；長度估計不含旁檔。
-
-下載前若可查 remote 大小再驗 ≤上限，超限不讀整塊、不刪遠端檔；不得為驗大小先 MMEM:DATA? 載入整檔。無可靠大小查詢仍依預先界限，旁檔記下假設；真機 header 上界需 HW-P2 核實，不能聲稱已保證所有儀器檔案。ELOG 寫檔串流不受此 256 MiB 限制，但仍受 UInt32 筆數上限。串流 DLOG 下載留 P5。
-
-## 各任務可改檔案（照 task-plan §7）
-
-下表來源檔以 `src/n6705c_seq/` 為相對根；`core/` 特指 `src/n6705c/core/`。tests／docs／scripts／packaging 與頂層文件相對 repo 根。未列出檔案一律唯讀；不准 git add/commit/checkout、不准 editable 安裝。本契約不授權未開工波次。
-
-| 檔案 | Wave 0 | Wave 1 | Wave 2 | Wave 3 | Wave 4–5 |
-|---|---|---|---|---|---|
-| `docs/live-logging-contract.md`、`record/__init__.py`、`record/contracts.py`、`tests/record/test_record_contracts.py` | T0 | | | B-ELOG（契約、分派常數與測試；__init__ 不改） | |
-| `i18n.py`、`docs/analysis-contract.md` | T0 | | | | |
-| `analysis/contracts.py` | T0（Msg、註解） | | G（只改 SELFTEST tuple） | | |
-| `scripts/hw_elog_h0.py`、`tests/test_hw_elog_h0.py` | H0s | | | | |
-| `scripts/hw_arb_trig_check.py`、`tests/test_hw_arb_trig_check.py` | HAs | | | | |
-| `execute.py`、`web_seq.py`、`web_list.py`、`cli.py`、`tests/test_execute.py`、`test_web_seq.py`、`test_web_list.py`、`test_cli.py` | | A1 | | | |
-| `core/fake.py` | | A1 | | B-DLOG（只在 H0 FAIL 時） | |
-| `core/arb/multi.py`、`tests/core/test_arb_multi.py` | | A2 | | | |
-| `core/arb/sequence.py`、`tests/core/test_arb_sequence.py` | | | A3（等 HAs） | | |
-| `core/elog.py`、`tests/core/test_elog_recorder.py` | | C1 | | | |
-| `core/dlog.py`、`tests/core/test_dlog_session.py` | | C2 | | | |
-| `record/dlogfile.py`、`tests/record/test_dlogfile.py` | | W | | | |
-| `analysis/core.py`、`tests/analysis/test_core.py` | | X1（可選） | | | |
-| `record/snapshot.py`、`tests/record/test_snapshot.py` | | | S | | |
-| `web_record.py`、`webgui.py`、`analysis/gate.py`（預設不改）、`tests/test_web_record.py`、`test_record_gate.py`、`test_webgui.py` | | | G | B-ELOG（僅 web_record.py 錯誤碼映射、tests/test_web_record.py） | |
-| `web/index.html`、`web/analysis.js`、`tests/js/analysis.test.js` | | | K | | |
-| `web/record.js`、`web/record.css`、`tests/js/record.test.js` | | | J | B-ELOG（僅 tests/js/record.test.js） | |
-| `analysis/web/viewer.html`、`analysis/web/shell_stub.html` | | | V | | |
-| `record/backend.py` | | | | B-ELOG 與 B-DLOG 並存，RECORD_BACKEND 分派 | |
-| `tests/record/test_backend_elog.py` ／ `test_backend_dlog.py` | | | | 各自的 B | |
-| `tests/test_record_integration.py` | | | | B-ELOG（整合案例、固定 DLOG fixture） | I |
-| `README.md`、`HANDOFF.md`、`HANDOFF_WINDOWS.md`、`packaging/n6705c_seq.spec` | | | | B-ELOG（僅 HANDOFF.md 狀態） | D |
-| `docs/live-logging-review-*.md` | | | | | R |
-| **凍結**（沒列出的檔都不得改，例如 `web/app.js`、`web/layout.js`、`web/seq.js`、`web/list.js`、`style.css`、`analysis/server.py`、`analysis/storage.py`、`form.py`、`plan.py`、`synth.py`、`listplan.py`、`e36441a.py`、`core/` 其餘檔案、`pyproject.toml`） | — | — | — | — | — |
-
-
-`analysis/contracts.py` 跨波：T0 僅 OPEN_PUSH/MSG_FIELDS/MSG_TO_IFRAME/OpenPush/計時註解；G 僅 SELFTEST 兩 tuple。`core/fake.py` A1 補 ARB/slew、B-DLOG 才補真正 dlog；C1 故障注入不能改它。B-ELOG/B-DLOG 並存於 backend.py，B-ELOG 第 1–4 步不改 core、web/record.js 或 i18n.py。webgui.py 僅 G 的 import 與 Api mixin 兩行；app.js 凍結，若不能完成回報 T0。
-
-本表 R 的 wildcard 展開只有 docs/live-logging-review-codex.md 與 docs/live-logging-review-opus.md；backend 測試為 tests/record/test_backend_elog.py 與 tests/record/test_backend_dlog.py；G 的 test_record_gate.py/test_webgui.py 皆在 tests/；A1 省略 tests/ 前綴的同列檔案皆在 tests/。A3 等 HAs seqnum，不能提前推定 0/1 編號；X1 可選，不阻擋 writer。
-
-## 驗收與未確認事項
-
-T0 必跑全套 pytest（基準 838 過／7 跳過，只能增加）與 node --test tests/js（基準 26 過）。tests/record/test_record_contracts.py 以 AST 驗 contracts 僅 stdlib、record 原始碼不含 CJK、翻譯 key 存在且雙語 placeholder 相同、每個錯誤碼有 key，並保留 F12 往返證據。CJK/key、selftest、公用 Api、analysis 邊界既有測試必須仍綠。測試僅 fake/stub／本地資料，不跑真機、不送 *RST。
-
-B-ELOG 第 1–4 步本機測試（2026-11-18）：`PYTHONPATH=$PWD/src /opt/anaconda3/bin/python3 -m pytest -q -p no:cacheprovider` 為 **1574 passed／7 skipped**；`node --test tests/js/*.test.js` 為 **70 passed、0 failed**。只用 fake／故障包裝與本機服務測試，不是實機驗收結果。
-
-H0/HAs 的既有有限實測記錄見 HANDOFF §13.9；H0 仍 INCONCLUSIVE。B-ELOG H1–H8、14585A 相容性與 Windows rename 實機結果仍待補；tail、讀取上限/間隔、overflow 時序、觸發因果的結論均須受既有證據範圍限制。雙審仍需另一位獨立審閱者完成；自我檢查與 pytest 不冒充另一份審查。
+`DLOG_FALLBACK_MAX_BYTES = 256 * 1024**2`（256 MiB，含標頭與 8-byte 索引，僅 B-DLOG 生效）。開始前與讀回實際 period/duration 後皆以 `ceil(duration_s/period_s)*n_fields*4 + 1 MiB + 8` 估計，超限回 `bad_config`；下載前若可查遠端大小超限則不下載亦不刪遠端檔。ELOG 串流不受此上限（受 UInt32 筆數上限）。
 

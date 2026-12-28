@@ -100,13 +100,13 @@ GUI 的第三分頁「分析」用來開啟 `.dlog` 檔（設計目標為千萬�
 - 快取與偏好放在使用者可寫目錄（Windows：`%LOCALAPPDATA%`；其他：`$XDG_CACHE_HOME` 或 `~/.cache`），不寫入安裝資料夾。
 - **開關**：`src/n6705c_seq/analysis/contracts.py` 的 `ANALYSIS_ENABLED`（第 19 行附近）。目前為 `True`（分頁顯示）；改為 `False` 則隱藏分頁，畫面與舊版相同。
 - 架構與契約：`docs/analysis-contract.md`（數字與型別以 `contracts.py` 為準）。
-- Windows CI（pytest 與 `build-windows`）已通過；Windows 11 實機驗收尚未完成，見 `HANDOFF_WINDOWS.md` §6。
+- Windows CI（pytest 與 `build-windows`）已通過；Windows 11 實機驗收尚未完成，見 `HANDOFF_WINDOWS.md` §5。
 
 ## 即時紀錄（已啟用）
 
 DLOG Viewer 分頁的「錄製」模式可獨立錄下儀器資料、顯示預覽並儲存 `.dlog`。
 功能旗標為 `src/n6705c_seq/record/contracts.py:12` 的 `RECORD_ENABLED = True`，依 2026-12 使用者裁決已啟用。
-錄製與電源執行／分析檢視互斥；**錄製中不能關窗，必須先停止並等收尾完成**。Windows 錄製驗收清單見 `HANDOFF_WINDOWS.md` §8（未實機驗）。
+錄製與電源執行／分析檢視互斥；**錄製中不能關窗，必須先停止並等收尾完成**。Windows 錄製驗收清單見 `HANDOFF_WINDOWS.md` §6（未實機驗）。
 
 ## Windows 執行檔
 
