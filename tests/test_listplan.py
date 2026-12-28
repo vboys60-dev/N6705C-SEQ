@@ -133,7 +133,7 @@ def test_negative_channel_delay_has_channel_location(tmp_path):
 def test_current_limit_must_be_positive(tmp_path, bad):
     raw = raw_plan()
     raw["channels"][0]["current_limit"] = bad
-    with pytest.raises(ValueError, match=r"CH2: current_limit must be > 0 \(leave blank for no limit\)"):
+    with pytest.raises(ValueError, match=r"CH2: current_limit must be > 0 \(leave blank to keep the instrument's current setting\)"):
         load_json(write(tmp_path, raw))
 
 
