@@ -32,6 +32,7 @@ part of the model rather than a footnote.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 from .arb.delay import DelayedWaveform, delay_spec
@@ -126,6 +127,8 @@ def resolve_delay(
     on before it is triggered -- which is the order the integrated test uses --
     would otherwise wait twice for a single number the operator entered once.
     """
+    if not math.isfinite(delay):
+        raise ValueError(f"channel {channel} delay must be finite")
     if delay < 0:
         raise ValueError(f"channel {channel} delay {delay:g} s is negative")
     if runs_waveform is None:

@@ -24,6 +24,7 @@ four-channel voltage-and-current capture is eight.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -150,6 +151,13 @@ class AcquireConfig:
         return self.trigger_channel or (self.channels[0] if self.channels else 1)
 
     def validate(self) -> None:
+        for name in (
+            "sample_interval", "points", "offset_points", "trigger_level",
+            "voltage_range", "current_range",
+        ):
+            value = getattr(self, name)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"acquisition {name} must be finite")
         if not self.channels:
             raise ValueError("no channels selected for the capture")
         if not self.functions:

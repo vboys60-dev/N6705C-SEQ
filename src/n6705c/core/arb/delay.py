@@ -42,6 +42,7 @@ or the repeat count makes it impossible.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, replace
 
 from .models import (
@@ -111,6 +112,8 @@ def hold_step(level: float, seconds: float) -> StepArb:
     ``STEP`` with both levels equal: its duration is ``start_time``, and the
     step it takes at the end is to the value it was already at.
     """
+    if not math.isfinite(level) or not math.isfinite(seconds):
+        raise ValueError("hold level and duration must be finite")
     return StepArb(start_level=level, start_time=seconds, end_level=level)
 
 
@@ -118,7 +121,7 @@ def _delay_constant_dwell(
     waveform: ConstantDwellArb, delay: float
 ) -> tuple[ConstantDwellArb, float]:
     """Prepend whole dwells; the delay can only land on a multiple of one."""
-    if waveform.dwell <= 0:
+    if not math.isfinite(waveform.dwell) or waveform.dwell <= 0:
         raise ValueError("a constant-dwell ARB with no dwell time cannot be delayed")
     count = int(round(delay / waveform.dwell))
     if count == 0 and delay > 0:
@@ -145,6 +148,8 @@ def delay_waveform(
     Use :func:`delay_spec` for anything that repeats; this one only knows about
     a single cycle. *channel* labels the spec that comes back.
     """
+    if not math.isfinite(delay):
+        raise ValueError("a waveform delay must be finite")
     if delay < 0:
         raise ValueError("a waveform delay cannot be negative")
     if delay == 0:
@@ -216,6 +221,8 @@ def delay_spec(
     unit would recur every cycle and the channel would drift (see the module
     docstring).
     """
+    if not math.isfinite(delay):
+        raise ValueError("a waveform delay must be finite")
     if delay < 0:
         raise ValueError("a waveform delay cannot be negative")
     if delay == 0:
@@ -228,6 +235,8 @@ def delay_spec(
             "Set a repeat count, or use the output delay instead"
         )
 
+    if not math.isfinite(float(spec.count)):
+        raise ValueError("repeat count must be finite")
     count = int(spec.count)
 
     if count == 1:

@@ -27,6 +27,7 @@ combinations the manual forbids instead of passing them through.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from enum import Enum
 
@@ -146,6 +147,8 @@ def bandwidth_for_capacitance(microfarads: float) -> VoltageBandwidth:
     Operators know their output capacitor, not the mode names, so this is the
     more useful way round.
     """
+    if not math.isfinite(microfarads):
+        raise ValueError("capacitance must be finite")
     if microfarads < 0:
         raise ValueError("capacitance cannot be negative")
     if microfarads <= 1.0:
@@ -194,8 +197,9 @@ class ChannelSettings:
     def scpi_commands(self, capability: ChannelCapability | None = None) -> list[str]:
         """Commands to apply these settings, in a safe order.
 
-        Sense wiring goes first: a HIGH bandwidth is rejected by the instrument
-        while it is still in local sense, so the order is not cosmetic.
+        Enable remote sense before selecting HIGH bandwidth; select LOW
+        bandwidth before returning to local sense. Both transitions must avoid
+        an intermediate HIGH bandwidth with local sense.
         """
         self.validate(capability)
         chan = format_channel_list(self.channel)
@@ -204,7 +208,11 @@ class ChannelSettings:
             if self.priority is not None:
                 commands.append(f"FUNC {self.priority.value},{chan}")
         if capability is None or capability.supports_bandwidth:
-            commands.append(f"VOLT:BWID {self.bandwidth.value},{chan}")
+            bandwidth = f"VOLT:BWID {self.bandwidth.value},{chan}"
+            if self.bandwidth.requires_remote_sense:
+                commands.append(bandwidth)
+            else:
+                commands.insert(0, bandwidth)
         return commands
 
     @property

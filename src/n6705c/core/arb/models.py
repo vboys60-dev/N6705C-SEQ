@@ -147,13 +147,15 @@ class ArbWaveform:
         """Raise ValueError describing the first parameter out of range."""
         for name in self.level_params:
             value = float(getattr(self, name))
-            if not limits.level_min <= value <= limits.level_max:
+            if not math.isfinite(value) or not limits.level_min <= value <= limits.level_max:
                 raise ValueError(
                     f"{self.shape} {name}={value:g} is outside the channel range "
                     f"{limits.level_min:g}..{limits.level_max:g}"
                 )
         for name in self.time_params:
             value = float(getattr(self, name))
+            if not math.isfinite(value):
+                raise ValueError(f"{self.shape} {name} must be finite")
             if value < 0:
                 raise ValueError(f"{self.shape} {name}={value:g} cannot be negative")
             if value > limits.time_max:
@@ -313,6 +315,9 @@ class SinusoidArb(ArbWaveform):
         return 1.0 / self.frequency if self.frequency > 0 else 0.0
 
     def validate(self, limits: ArbLimits) -> None:
+        for name in ("amplitude", "frequency", "offset"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"sine {name} must be finite")
         if not FREQUENCY_MIN <= self.frequency <= FREQUENCY_MAX:
             raise ValueError(
                 f"sine frequency {self.frequency:g} Hz is outside "
@@ -550,12 +555,14 @@ class UserDefinedArb(ArbWaveform):
                 f"{len(self.bost)} BOST flags; they must match"
             )
         for index, level in enumerate(self.levels):
-            if not limits.level_min <= level <= limits.level_max:
+            if not math.isfinite(level) or not limits.level_min <= level <= limits.level_max:
                 raise ValueError(
                     f"user-defined ARB point {index + 1} is {level:g}, outside the "
                     f"channel range {limits.level_min:g}..{limits.level_max:g}"
                 )
         for index, dwell in enumerate(self.dwells):
+            if not math.isfinite(dwell):
+                raise ValueError(f"dwell {index + 1} must be finite")
             if dwell < 0:
                 raise ValueError(f"dwell {index + 1} is negative")
             if dwell > limits.time_max:
@@ -638,7 +645,7 @@ class ConstantDwellArb(ArbWaveform):
                 f"{CDWELL_DWELL_MIN:g}..{CDWELL_DWELL_MAX:g} s"
             )
         for index, level in enumerate(self.levels):
-            if not limits.level_min <= level <= limits.level_max:
+            if not math.isfinite(level) or not limits.level_min <= level <= limits.level_max:
                 raise ValueError(
                     f"constant-dwell point {index + 1} is {level:g}, outside the "
                     f"channel range {limits.level_min:g}..{limits.level_max:g}"
@@ -732,6 +739,8 @@ class ArbSpec:
             )
         self.waveform.validate(limits or ArbLimits())
         if not self.infinite:
+            if not math.isfinite(float(self.count)):
+                raise ValueError("repeat count must be finite or 'INF'")
             count = int(self.count)
             # Constant-dwell arbs cap far lower than every other shape.
             ceiling = (

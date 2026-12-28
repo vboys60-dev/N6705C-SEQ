@@ -127,6 +127,8 @@ def round_to_grid(delay: float) -> float:
     Ties go to the finer resolution, which is the range the instrument would
     have no reason to leave.
     """
+    if not math.isfinite(delay):
+        raise ValueError("a delay must be finite")
     if delay < 0:
         raise ValueError("a delay cannot be negative")
     if delay == 0:
@@ -166,7 +168,11 @@ class OutputDelay:
     fall: float = 0.0
 
     def validate(self, maximum: float = DEFAULT_MAX_DELAY) -> None:
+        if not math.isfinite(maximum):
+            raise ValueError("the maximum output delay must be finite")
         for name, value in (("rise", self.rise), ("fall", self.fall)):
+            if not math.isfinite(value):
+                raise ValueError(f"channel {self.channel} {name} delay must be finite")
             if value < 0:
                 raise ValueError(
                     f"channel {self.channel} {name} delay {value:g} s is negative"
