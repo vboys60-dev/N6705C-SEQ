@@ -2,7 +2,7 @@
 
 多台 N6705C 的**上電時序**工具。讀 CSV 表（每通道：延遲、低/高電壓、上升/維持/下降時間），在多台主機上依表上電。設計兩台（8 通道），程式不限台數。
 
-最後更新：2026-12-28　`main` `42a080e`（Wave 0 PR #65–#66、Wave 3 PR #67–#71 已合併）。無未合併 PR；pytest 2433 過／7 跳過；`node --test` 91 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
+最後更新：2026-12-28　`main` `9b94afc`（Wave 0 PR #65–#66、Wave 1 PR #72–#74、Wave 3 PR #67–#71 已合併）。無未合併 PR；pytest 2492 過／7 跳過；`node --test` 98 過；GUI 是 pywebview。細節看 git log；本檔只留接手需要的事實。
 
 | 區塊 | 狀態 |
 |---|---|
@@ -24,9 +24,15 @@
 5. `hw_arb_results/`、`hw_list_results/` 是實機輸出資料夾，不要 commit。
 6. 新工作一律從 `main` 開。本機 `test/record-enabled` 分支已無用（旗標已在 main 開啟），可刪（等使用者同意）。
 
-## 0.1 最新進度：Wave 0 與 Wave 3 已合併（2026-12-28）
+## 0.1 最新進度：Wave 0、Wave 1 與 Wave 3 已合併（2026-12-28）
 
-**接手順序**：從 `main`（`42a080e`）依本機 `docs/review-remediation-plan.md` 進入 **Wave 1**（3 條零檔案衝突並行：`W1-A` O1 notice、`W1-B` synth endpoints、`W1-C` E36441A safety）→ **Wave 2**（6 條並行：`W2-A`..`W2-F`）；剩餘 Wave 1–2 全數不需實機。開工、commit、PR、merge 均等使用者明說。
+**接手順序**：從 `main`（`9b94afc`）依本機 `docs/review-remediation-plan.md` 進入 **Wave 2**（6 條零檔案衝突並行：`W2-A` execute 停止檢查、`W2-B` GUI／文案／輪詢、`W2-C` analysis Py、`W2-D` viewer 匯出、`W2-E` 實機腳本加固、`W2-F` transport SOCKET 區塊讀取）→ 最終文件同步；剩餘 Wave 2 全數不需實機。開工、commit、PR、merge 均等使用者明說。
+
+### 已合併：Wave 1（PR #72–#74，Claude Code Sonnet high 實作＋AGY Neon High 驗收 PASS）
+
+- **W1-B（PR #72，`synth.py`）**：trapezoid 上升／下降段比例夾於 `[0, 1]`、下降段改 `lo + amp * (1 - frac)` 消除 `-4.44e-16` 負零外溢並依分段端點回傳正確終值（涵蓋正負振幅）；`step(end_time=0)` 於 `u >= delay` 回 `end` 並補 `repeat > 1` 邊界吸附；手動 `dwell = 0.30` 向下對齊至 `0.29999104`；`auto_dwell` 改為整數步階二分搜尋（`bisect_left`，上限 `29296`、涵蓋 65,535 段邊界）。
+- **W1-C（PR #73，`e36441a.py`、`web_seq.py`、`cli.py`）**：`run_rows`／`run_resources` 單次快照 `stopped` 並回傳 `bool`，`web_seq.py` 改用回傳值；`hold_dc` 正常完成後關閉連線失敗於例外訊息明示 `outputs remain ON`（含 `cli.py` `--hold-dc`）；`check()` 先驗正整數通道與全數值 `isfinite`，160 W 改以 `max(low_v, high_v)` 計；`*TRG` 後立即 `check_errors("*TRG")`、settle 改 `stop.wait`（T6）、`_restore()` 對表格外通道只送 `OUTP OFF` 並全通道回讀 `OUTP?`（`OUTP:DEL:RISE?` 依裁決留待 `W2-E` 實機探測）。
+- **W1-A（PR #74，`web/{app.js,index.html,style.css}`）**：新增頁內 `#run-notice` 非阻斷通知列（純 `textContent`、僅用現有 CSS token、自動重算 List `fitZoom`），執行中或 warning 訊息不再彈 modal 擋住 `■ Stop`，進入 `power` 自動清舊通知並關閉已開 modal，缺少 `#run-notice` 時退回 `showModal()`。
 
 ### 已合併：Wave 3（PR #67–#71，Codex `gpt-6.1-sol` high 實作＋Claude Opus High 驗收 PASS）
 
@@ -118,7 +124,7 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 **修復路線（Opus 規劃 → Codex sol 編寫 → Opus 驗收；規劃全文不在 repo，摘要如下）**
 - 第 1 波**已合併**：T1 RECORD_ENABLED（#61）、T2 步驟從 0 起算＋模擬器 `LENGth?`（#62）、T3 全部關閉逐台重新計時（#63）、T4 List 驗證合一 `listplan.parse_plan`（#64）。
 - P0 PR #65 合併後（先做 `EMUL?` 實機查詢）：
-  - 第 2 波 T5 `execute.py`：兩台逐台 `OUTP ON` 前檢查停止；`_fetch` 每通道前檢查停止；ARB 逐通道 load 前檢查停止；探測失敗 transport 只關一次；補「正常結束關表格外通道」測試（N6705C 已會關）。T6 `e36441a.py`：settle 改 `stop.wait`（3 個 patch `time.sleep` 的測試要改）；正常／例外結束對表格外通道只送 `OUTP OFF`（不動 SLEW）。
+  - 第 2 波 T5 `execute.py`（留待 Wave 2 `W2-A`）：兩台逐台 `OUTP ON` 前檢查停止；`_fetch` 每通道前檢查停止；ARB 逐通道 load 前檢查停止；探測失敗 transport 只關一次；補「正常結束關表格外通道」測試（N6705C 已會關）。T6 `e36441a.py` 已於 Wave 1 PR #73 合併完成。
   - 第 3 波 T7：擷取前快照 `SENS:SWE:POIN?／TINT?／OFFS:POIN?`、`TRIG:ACQ:SOUR?`，`outputs_off` 後復原（失敗只記 log）；需實機 H-C。
   - 第 4 波 T8 `hold_dc` 帶電接續：`--resume`／GUI 勾選才生效，預設不變；只放行 `OUTP?` 明確為 1、`VOLT:MODE?=FIX`、`|VOLT?−起點|≤0.01 V`（校準常數）、感測線一致的通道；hold 正常結束要把電位 pin 回設定值（`VOLT`＋`VOLT:MODE FIX`）；接續中錯誤／停止全部關閉；E36441A 不支援。**先做實機 H-R**（`--hold-dc` 後查 `VOLT?`／`VOLT:MODE?`；送 `VOLT <高點>` 看突波）；有突波要重新設計。
   - T9：本檔其餘過時敘述、README `--resume`、§13.5 同步清單加 `arb/sequence.py`、`HANDOFF_WINDOWS.md` 第 99、101 行的 `RECORD_ENABLED=False`。
@@ -137,7 +143,6 @@ n6705c-seq-gui                                              # GUI（或雙擊 N6
 - `hw_list_check.py` 不論成敗都整台關斷（原本設計）。
 
 **程式面可做但不急（有需求再做）**
-- settle 的 `time.sleep` 不能被停止中斷（改 `stop.wait` 要一併改 3 個 patch `time.sleep` 的測試）。
 - ARB 下載期間、連線逾時期間按停止沒有即時反應。
 - 擷取後不復原儀器取樣設定。
 - `listplan.load_json` 與 `synth._validate` 驗證重複。
@@ -231,7 +236,7 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 自 `d6b9d2a` 起動到：`dlog.py`、`elog.py`、`fake.py`、`session.py`、`instrument.py`、`group.py`、`transport.py`、`channels.py`、`function.py`、`delay.py`、`channel_delay.py`、`acquire.py`、`arb/models.py`、`arb/delay.py`、`arb/multi.py`、`arb/runner.py`、`arb/sequence.py`。
 `instrument.py`：OUTP?／MEAS:VOLT?／MEAS:CURR?／STAT:OPER:COND?／STAT:QUES:COND? 回覆數量不符改 raise ValueError（`_per_channel`，PR #66）。
 
-## 14. 審查與修復（PR #31–#71）
+## 14. 審查與修復（PR #31–#74）
 
 流程：Codex 審查 → Opus 複核 → 任務拆分 → Codex 各開 worktree 並行 → Opus 驗收（突變驗證）→ 合併。已修的問題看 git log；以下是**改動時不可退回的行為**：
 
@@ -241,7 +246,7 @@ diff -u ../N6705C-APP/src/n6705c/core/<file> src/n6705c/core/<file>
 - `_failure_code` 的 SCPI 比對只認帶正負號的 `+323,`／`-310,`（SCPI 錯誤被包成 `RuntimeError` 文字）。
 - `Session.read_errors` 嚴格解析；SCPI 字串參數一律走 `quote_string`；存檔用 `atomic_text`；設定存檔失敗只警告、不擋執行。
 
-**已知限制（刻意不修）**：停止檢查與寫入間有微秒級空隙（多台時可能 A 已 `INIT`、B 才停，結果仍是全部關輸出）；settle 期間停止要等 sleep 結束；ELOG `stop()` 重試失敗仍釋放 token（只量測不驅動輸出）。
+**已知限制（刻意不修）**：停止檢查與寫入間有微秒級空隙（多台時可能 A 已 `INIT`、B 才停，結果仍是全部關輸出）；ELOG `stop()` 重試失敗仍釋放 token（只量測不驅動輸出）。
 
 **實機確認**（E.02.09.3271）：耦合／非閒置／電子負載拒絕、感測線 INT／EXT、SEQ CH1（1.8 V）＋CH3（3.3 V）時序誤差 ≤ 0.2 ms、List／SEQ／擷取中按停止皆「已停止」且輸出關閉、`connect_group` 0.26 s。
 
