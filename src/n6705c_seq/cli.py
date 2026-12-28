@@ -162,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             close_all(group.instruments)
         except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            held = "; outputs remain ON" if args.hold_dc and status == 0 else ""
+            print(f"error: {exc}{held}", file=sys.stderr)
             status = status or 1
     if status == 0:
         print("Sequence done; outputs left ON at the high level." if args.hold_dc else "Sequence done; outputs off.")

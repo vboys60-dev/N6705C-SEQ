@@ -455,9 +455,10 @@ def test_real_runner_main_untimed_and_internal_cleanup_timed(api, monkeypatch, k
         monkeypatch.setattr(e36441a, "_sessions", lambda *a: [SimpleNamespace(
             close=blocked if blocked_stage == "close" else lambda: None)])
         monkeypatch.setattr(e36441a, "Session", lambda t: session)
-        # Replace the module's time reference, preserving threading's real clock.
-        monkeypatch.setattr(e36441a, "time", SimpleNamespace(
-            sleep=blocked if blocked_stage == "main" else lambda seconds: None))
+        # The settle is a wait on the run's own stop event; hook that instance only.
+        stop = threading.Event()
+        stop.wait = lambda seconds: (blocked(), False)[1] if blocked_stage == "main" else False
+        monkeypatch.setattr(api, "_stop", stop)
         if blocked_stage == "cleanup":
             monkeypatch.setattr(e36441a, "_restore", blocked)
         monkeypatch.setattr(web_seq, "detect_model", lambda r: "E36441A")

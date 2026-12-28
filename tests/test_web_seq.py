@@ -344,6 +344,19 @@ def test_e36441a_restore_warning_shown_then_done(api, threads, monkeypatch):
     ]
 
 
+def test_e36441a_stop_after_hold_completed_still_reports_hold_done(api, threads, monkeypatch):
+    monkeypatch.setattr(web_seq, "detect_model", lambda resource: "E36441A")
+
+    def run(*args, **kwargs):
+        kwargs["stop"].set()  # arrives while the runner is closing
+        return False
+
+    monkeypatch.setattr(web_seq, "run_resources", run)
+    assert api.seq_run(_raw(), ["x"], False, True, False) == {}
+    threads.pop().run()
+    assert _results(api) == [["result", "info", i18n.tr("run_result"), i18n.tr("sequence_hold_done")]]
+
+
 def test_mixed_models_rejected_before_runners(api, threads, monkeypatch):
     monkeypatch.setattr(web_seq, "detect_model", lambda resource: {"first": "N6705C", "second": "E36441A"}[resource])
     monkeypatch.setattr(web_seq, "connect_group", lambda *args: pytest.fail("settings path opened"))
