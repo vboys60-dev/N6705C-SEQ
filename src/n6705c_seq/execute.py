@@ -68,7 +68,8 @@ def connect_group(resources: list[str], *, backend: str = "auto", timeout_ms: in
             transport = VisaTransport(resource, backend=backend, timeout_ms=timeout_ms)
             opened.append(transport)
             transport._inst.encoding = "latin-1"  # noqa: SLF001 - no public hook
-            opened[-1] = N6705C.from_transport(transport)
+            opened.pop()  # from_transport owns it now and closes it if the probe fails
+            opened.append(N6705C.from_transport(transport))
         check_unique_identities([instrument.identity for instrument in opened])
         return InstrumentGroup(opened)
     except BaseException as exc:
@@ -388,7 +389,7 @@ def start_together(group: InstrumentGroup, functions, trigger_acquisition: bool 
 def _apply_levels(group: InstrumentGroup, functions, stop: threading.Event | None = None) -> None:
     """DC setpoint = the low level; the current limit only if the table gave one.
 
-    ``stop`` is checked before every write, so a stop mid-setup never reaches OUTP ON."""
+    ``stop`` is checked before every write, including each frame's OUTP ON."""
     for fn in functions:
         instrument, local = group.instrument_for(fn.channel)
         chan = format_channel_list(local)
@@ -402,8 +403,9 @@ def _apply_levels(group: InstrumentGroup, functions, stop: threading.Event | Non
             instrument.session.write_checked(f"CURR{':LIM' if smu else ''} {fn.current:.6G},{chan}")
         _check_stop(stop)
         instrument.session.write_checked(f"VOLT {fn.voltage:.6G},{chan}")
-    _check_stop(stop)
-    group.set_output([fn.channel for fn in functions], True)
+    for instrument, channels in group.route([fn.channel for fn in functions]):
+        _check_stop(stop)
+        instrument.set_output(channels, True)
 
 
 def slew_warnings(group: InstrumentGroup, functions) -> list[str]:
@@ -496,11 +498,13 @@ def _wait(runner: GroupArbRunner, stop: threading.Event) -> None:
             )
 
 
-def _arm_capture(group: InstrumentGroup, functions, window: float) -> float:
+def _arm_capture(group: InstrumentGroup, functions, window: float, *,
+                 stop: threading.Event | None = None) -> float:
     """Set up the built-in digitizer (it must be INITed before the ARB starts) and
     return its sample interval.  It records from the same ``*TRG`` as the ARB."""
     tint = max(1, math.ceil(window / CAPTURE_POINTS / CAPTURE_STEP)) * CAPTURE_STEP
     for instrument, channels in _frames(group, functions):
+        _check_stop(stop)
         chan = format_channel_list(channels)
         session = instrument.session
         session.write_checked("FORM REAL")
@@ -517,13 +521,17 @@ def _arm_capture(group: InstrumentGroup, functions, window: float) -> float:
     return tint
 
 
-def _fetch(group: InstrumentGroup, functions, tint: float, out: dict) -> None:
+def _fetch(group: InstrumentGroup, functions, tint: float, out: dict, *,
+           stop: threading.Event | None = None) -> None:
     """Measured voltage per global channel as ``(sample interval, volts)``.
 
     A failed fetch is recorded under ``"error"``, not raised, so the channels
     already read are kept; the caller then switches the outputs off.
+    A stop request returns early with the channels read so far, without an error.
     """
     for fn in functions:
+        if stop is not None and stop.is_set():
+            return
         instrument, local = group.instrument_for(fn.channel)
         try:
             command = f"FETC:ARR:VOLT? (@{local})"
@@ -613,12 +621,20 @@ def run_functions(
             )
     for fn in functions:
         instrument, local = group.instrument_for(fn.channel)
-        limits = ArbLimits.for_channel(instrument.capabilities[local], "VOLT")
+        capability = instrument.capabilities[local]
+        limits = ArbLimits.for_channel(capability, "VOLT")
         if not limits.level_min <= fn.voltage <= limits.level_max:
             raise PlanRejected(
                 f"CH{fn.channel}: initial DC voltage {fn.voltage:g} is outside the channel range "
                 f"{limits.level_min:g}..{limits.level_max:g}; adjust the starting voltage before running"
             )
+        # 0.0 is ChannelFunction's "no limit"; a NaN current_max means the rating is unknown.
+        if fn.current is not None and fn.current != 0:
+            if not math.isfinite(fn.current) or fn.current < 0 or fn.current > capability.current_max:
+                raise PlanRejected(
+                    f"CH{fn.channel}: current limit {fn.current:g} A must be finite, positive "
+                    f"and at most {capability.current_max:g} A"
+                )
     _check_smu_mode(group, functions)
     _check_outputs_off(group, functions)
     _check_coupling(group, functions)
@@ -636,11 +652,11 @@ def run_functions(
         _check_stop(stop)
         _apply_levels(group, functions, stop)
         _check_stop(stop)  # a stop while the outputs came on skips the ARB download
-        runner.load()
+        runner.load(before_each=lambda: _check_stop(stop))
         window = tint = 0.0
         if capture is not None:
             window = runner.total_duration * 1.2 + 0.01
-            tint = _arm_capture(group, functions, window)
+            tint = _arm_capture(group, functions, window, stop=stop)
         started = time.monotonic()
         _check_stop(stop)
         start_together(group, functions, capture is not None, stop=stop)
@@ -652,7 +668,7 @@ def run_functions(
             if capture is not None and not stop.is_set():
                 stop.wait(max(0.0, tint * CAPTURE_POINTS - (time.monotonic() - started)) + 0.05)
             if capture is not None and not stop.is_set():
-                _fetch(group, functions, tint, capture)
+                _fetch(group, functions, tint, capture, stop=stop)
             runner.stopped = stop.is_set()  # decided once: a stop that arrives later leaves the outputs as they are
             fetch_failed = capture is not None and "error" in capture
             if not keep_on or runner.stopped or fetch_failed:  # a stop or a dead link always switches off

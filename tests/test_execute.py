@@ -406,13 +406,14 @@ def test_connect_group_closes_transport_when_wrapping_fails(monkeypatch):
         @staticmethod
         def from_transport(transport):
             if transport.resource == "c":
+                transport.close()
                 raise RuntimeError("idn failed")
             return transport
     monkeypatch.setattr(execute, "VisaTransport", FakeTransport)
     monkeypatch.setattr(execute, "N6705C", FakeInstrument)
     with pytest.raises(RuntimeError, match="idn failed") as info:
         execute.connect_group(["a", "b", "c"])
-    assert closed == ["a", "b", "c"]
+    assert closed == ["c", "a", "b"]
     assert "frame 1 (a stuck)" in info.value.__notes__[0]
 
 
@@ -434,7 +435,6 @@ def test_all_sources_are_checked_before_enabling_outputs(monkeypatch):
     from n6705c_seq import execute
 
     group = demo(2)
-    set_output = group.set_output
     apply_levels = execute._apply_levels
 
     def apply(*args):
@@ -445,16 +445,22 @@ def test_all_sources_are_checked_before_enabling_outputs(monkeypatch):
             assert not any(c.startswith(("VOLT ", "CURR ", "OUTP ON", "ARB:")) for c in commands)
         apply_levels(*args)
 
-    def enable(channels, on):
-        if on:
-            for inst in group.instruments:
-                assert "TRIG:ARB:SOUR IMM,(@1)" in sent(inst)
-                assert not any(c.startswith("INIT:TRAN") for c in sent(inst))
-        set_output(channels, on)
+    enabled = []
+    def wrap(set_output):
+        def enable(channels, on):
+            if on:
+                enabled.append(channels)
+                for inst in group.instruments:
+                    assert "TRIG:ARB:SOUR IMM,(@1)" in sent(inst)
+                    assert not any(c.startswith("INIT:TRAN") for c in sent(inst))
+            set_output(channels, on)
+        return enable
 
-    monkeypatch.setattr(group, "set_output", enable)
+    for inst in group.instruments:
+        monkeypatch.setattr(inst, "set_output", wrap(inst.set_output))
     monkeypatch.setattr(execute, "_apply_levels", apply)
     run_plan(group, [row(1), row(5)])
+    assert len(enabled) == 2
     for inst in group.instruments:
         cmds = sent(inst)
         assert cmds.index("TRIG:ARB:SOUR IMM,(@1)") < cmds.index("OUTP ON,(@1)")
@@ -472,13 +478,13 @@ def test_trigger_sources_levels_output_load_and_init_keep_hardware_order(monkeyp
     load = GroupArbRunner.load
     loaded = []
 
-    def load_after_output_on(runner):
+    def load_after_output_on(runner, before_each=None):
         for inst in group.instruments:
             commands = sent(inst)
             assert "OUTP ON,(@1)" in commands
             assert not any(c.startswith(("ARB:", "INIT:TRAN")) for c in commands)
         loaded.append(runner)
-        load(runner)
+        load(runner, before_each)
 
     monkeypatch.setattr(GroupArbRunner, "load", load_after_output_on)
     rows = [row(1, limit=0.5), row(5, limit=0.5)]
@@ -1274,3 +1280,103 @@ def test_capture_fetch_keeps_earlier_channel_and_stops_before_later_channels(mon
     assert 2 not in capture and 3 not in capture
     assert capture["error"].startswith("CH2:")
     assert not any(group.output_state([1, 2, 3]).values())
+
+
+def test_stop_between_frames_output_on_leaves_later_frames_off():
+    import threading
+    from n6705c_seq.execute import PlanRejected, run_plan
+
+    group = demo(2)
+    stop = threading.Event()
+    _stop_after(group.instruments[0].session, stop, lambda c: c.startswith("OUTP ON"))
+    with pytest.raises(PlanRejected, match="stopped"):
+        run_plan(group, [row(1), row(5)], stop=stop)
+    assert not any(c.startswith("OUTP ON") for c in sent(group.instruments[1]))
+
+
+@pytest.mark.parametrize("channels", [(1, 2), (1, 5)])  # same frame, then across frames
+def test_stop_during_arb_load_skips_the_remaining_channels(channels):
+    import threading
+    from n6705c_seq.execute import PlanRejected, run_plan
+
+    group = demo(2)
+    stop = threading.Event()
+    _stop_after(group.instruments[0].session, stop, lambda c: c.startswith("ARB:"))
+    with pytest.raises(PlanRejected, match="stopped"):
+        run_plan(group, [row(c) for c in channels], stop=stop)
+    inst, local = group.instrument_for(channels[1])
+    assert not any(c.startswith("ARB:") and f"(@{local})" in c for c in sent(inst))
+    for frame in group.instruments:
+        assert not any(frame.output_state(frame.populated_channels).values())
+
+
+def test_stop_while_arming_capture_leaves_later_frames_unarmed():
+    import threading
+    from n6705c_seq.execute import PlanRejected, run_plan
+
+    group = demo(2)
+    stop = threading.Event()
+    _stop_after(group.instruments[0].session, stop, lambda c: c.startswith("INIT:IMM:ACQ"))
+    with pytest.raises(PlanRejected, match="stopped"):
+        run_plan(group, [row(1), row(5)], capture={}, stop=stop)
+    assert not any(c.startswith(("SENS:", "INIT:IMM:ACQ")) for c in sent(group.instruments[1]))
+
+
+def test_stop_during_capture_fetch_keeps_read_channels_without_error(monkeypatch):
+    import threading
+    from n6705c_seq.execute import CAPTURE_POINTS, run_plan
+
+    group = demo(1)
+    inst = group.instruments[0]
+    stop = threading.Event()
+    queried = []
+
+    def fetch(command):
+        queried.append(command)
+        stop.set()
+        return _real32_block(CAPTURE_POINTS)
+
+    monkeypatch.setattr(inst.session, "query_binary", fetch)
+    capture = {}
+    runner = run_plan(group, [row(1), row(2)], hold_dc=True, capture=capture, stop=stop)
+    assert queried == ["FETC:ARR:VOLT? (@1)"]
+    assert list(capture) == [1]  # no "error" key
+    assert runner.stopped
+    assert not any(inst.output_state(inst.populated_channels).values())
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), -1.0, 1e6])
+def test_invalid_current_limit_rejected_before_any_command(bad):
+    from dataclasses import replace
+    from n6705c_seq.execute import PlanRejected, run_functions
+    from n6705c_seq.plan import to_functions
+
+    group = demo(2)
+    functions = to_functions([row(1, limit=0.5), row(5)])
+    functions[1] = replace(functions[1], current=bad)
+    before = [sent(inst) for inst in group.instruments]
+    with pytest.raises(PlanRejected, match="CH5: current limit"):
+        run_functions(group, functions)
+    assert [sent(inst) for inst in group.instruments] == before
+
+
+@pytest.mark.parametrize("limit", [None, 0.0, "max"])
+def test_unset_or_maximum_current_limit_is_accepted(limit):
+    from dataclasses import replace
+    from n6705c_seq.execute import run_functions
+    from n6705c_seq.plan import to_functions
+
+    group = demo(1)
+    if limit == "max":
+        limit = group.instruments[0].capabilities[1].current_max
+    functions = [replace(fn, current=limit) for fn in to_functions([row(1)])]
+    assert not run_functions(group, functions).is_running
+
+
+def test_normal_completion_turns_off_channels_outside_the_table():
+    group = demo(2)
+    for inst in group.instruments:
+        inst.set_output([3], True)
+    run_plan(group, [row(1), row(5)])
+    for inst in group.instruments:
+        assert not any(inst.output_state(inst.populated_channels).values())

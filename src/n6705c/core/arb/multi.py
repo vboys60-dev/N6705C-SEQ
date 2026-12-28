@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from typing import Callable
 
 from ..group import TRIGGER_SKEW_SECONDS, GlobalChannel, InstrumentGroup
 from ..instrument import N6705C
@@ -120,8 +121,11 @@ class MultiArbRunner:
 
     # -- Run control --------------------------------------------------------
 
-    def load(self) -> None:
+    def load(self, before_each: Callable[[], None] | None = None) -> None:
+        """``before_each`` runs before every channel; raising from it stops the load."""
         for runner in self.runners:
+            if before_each is not None:
+                before_each()
             runner.load()
         self.state = ArbState.LOADED if self.runners else ArbState.IDLE
 
@@ -282,9 +286,9 @@ class GroupArbRunner:
     def describe(self) -> str:
         return ", ".join(r.describe() for r in self.runners if not r.is_empty)
 
-    def load(self) -> None:
+    def load(self, before_each: Callable[[], None] | None = None) -> None:
         for runner in self.runners:
-            runner.load()
+            runner.load(before_each)
         self.state = ArbState.LOADED
 
     def arm(self) -> None:
